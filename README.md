@@ -17,7 +17,11 @@ It shells out to:
 ## Tools
 
 `screenshot`, `cursor_position`, `left_click`, `right_click`, `double_click`,
-`mouse_move`, `left_click_drag`, `scroll`, `type`, `key`.
+`mouse_move`, `left_click_drag`, `scroll`, `type`, `key`, `open_url`,
+`run_applescript`.
+
+`open_url` and `run_applescript` use the `open` command / Apple Events and work
+**even over SSH**; the rest need the on-screen permissions below.
 
 ## Build
 
@@ -25,13 +29,59 @@ It shells out to:
 clang -O2 -framework ApplicationServices -o mac_input mac_input.c
 ```
 
-## Register with Claude Code
+## Run
+
+Two transports, same tools:
+
+```sh
+python3 server.py                     # stdio (default) — for a local MCP client
+python3 server.py --http 127.0.0.1:8765   # HTTP (MCP Streamable HTTP) — for remote use
+```
+
+Optional bearer auth for the HTTP mode: set `MCP_TOKEN=<secret>` in the
+environment and have the client send `Authorization: Bearer <secret>`.
+
+## Register with an MCP client (Claude Code)
+
+Local, stdio:
 
 ```sh
 claude mcp add desktop --scope user -- /usr/bin/python3 /absolute/path/to/server.py
 ```
 
-(Any MCP client works; point it at `python3 server.py` over stdio.)
+Remote, over HTTP (see "Remote use" below):
+
+```sh
+claude mcp add --transport http desktop-remote http://127.0.0.1:8765/mcp
+```
+
+## Remote use (control another Mac's desktop over the network)
+
+Run the HTTP server on the **target** Mac bound to loopback, and reach it from
+your client machine through an **SSH tunnel** — no port is ever exposed to the
+network:
+
+1. On the target Mac (ideally via the LaunchAgent below so it runs in the GUI
+   login session): `python3 server.py --http 127.0.0.1:8765`
+2. On the client machine: `ssh -f -N -L 8765:127.0.0.1:8765 <target-host>`
+3. Register it: `claude mcp add --transport http desktop-remote http://127.0.0.1:8765/mcp`
+
+Your MCP client can now drive the target Mac's desktop. `open_url` /
+`run_applescript` work immediately; `screenshot` / mouse / keyboard work once the
+server runs in the GUI session with the permissions below.
+
+### Run it in the GUI session (LaunchAgent)
+
+`launchd/com.example.macos-computer-use.plist` is a template. Edit the paths, then:
+
+```sh
+cp launchd/com.example.macos-computer-use.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.macos-computer-use.plist
+```
+
+Running it as a GUI-session LaunchAgent (rather than over a bare SSH shell) is
+what lets `screenshot` and input injection actually work, because macOS attributes
+the events to the logged-in session. You still grant the permissions below once.
 
 ## macOS permissions
 

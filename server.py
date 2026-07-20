@@ -118,6 +118,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
     {"name": "key", "description": "Press a key or chord, e.g. 'Return', 'cmd+a', 'ctrl+c', 'Escape'.",
      "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
+    {"name": "open_url", "description": "Open a URL in the default browser (via `open`). Works even over SSH.",
+     "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+    {"name": "run_applescript", "description": "Run an AppleScript snippet via osascript and return its output. Apple Events work over SSH (may need Automation permission for some apps).",
+     "inputSchema": {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]}},
 ]
 
 def call_tool(name, args):
@@ -149,6 +153,12 @@ def call_tool(name, args):
     if name == "key":
         err = press_key(args["key"])
         return err_content(f"{err} (grant Accessibility permission)") if err else text_content(f"pressed {args['key']}")
+    if name == "open_url":
+        rc, _, err = run(["/usr/bin/open", str(args["url"])])
+        return err_content(err) if rc else text_content(f"opened {args['url']}")
+    if name == "run_applescript":
+        rc, out, err = run(["osascript", "-e", str(args["script"])], timeout=30)
+        return err_content(err) if rc else text_content(out.decode("utf-8", "replace").strip() or "ok")
     return err_content(f"unknown tool {name}")
 
 def text_content(s):
@@ -157,13 +167,37 @@ def text_content(s):
 def err_content(s):
     return {"content": [{"type": "text", "text": str(s)}], "isError": True}
 
-# ---- JSON-RPC stdio loop ---------------------------------------------------
+# ---- shared JSON-RPC dispatch ----------------------------------------------
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+def dispatch(msg):
+    """Handle one JSON-RPC message. Returns a response dict, or None for notifications."""
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": msg.get("params", {}).get("protocolVersion", "2024-11-05"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "macos-computer-use", "version": "1.1.0"}}}
+    if method == "notifications/initialized":
+        return None
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = msg.get("params", {})
+        try:
+            result = call_tool(params.get("name"), params.get("arguments", {}) or {})
+        except Exception as e:
+            result = err_content(f"exception: {e}")
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if mid is not None:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+    return None
 
-def main():
+# ---- stdio transport -------------------------------------------------------
+
+def run_stdio():
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -172,29 +206,85 @@ def main():
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-        mid = msg.get("id")
-        method = msg.get("method")
-        if method == "initialize":
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": msg.get("params", {}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "macos-computer-use", "version": "1.0.0"}}})
-        elif method == "notifications/initialized":
-            continue
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
-        elif method == "tools/call":
-            params = msg.get("params", {})
+        resp = dispatch(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+
+# ---- HTTP transport (MCP Streamable HTTP, JSON responses) ------------------
+
+def run_http(host, port, token):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _auth_ok(self):
+            if not token:
+                return True
+            return self.headers.get("Authorization", "") == f"Bearer {token}"
+
+        def _send_json(self, obj, code=200, extra=None):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if not self._auth_ok():
+                self._send_json({"error": "unauthorized"}, 401); return
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length) if length else b""
             try:
-                result = call_tool(params.get("name"), params.get("arguments", {}) or {})
-            except Exception as e:
-                result = err_content(f"exception: {e}")
-            send({"jsonrpc": "2.0", "id": mid, "result": result})
-        elif method == "ping":
-            send({"jsonrpc": "2.0", "id": mid, "result": {}})
-        else:
-            if mid is not None:
-                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}})
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                self._send_json({"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32700, "message": "parse error"}}, 400)
+                return
+            if isinstance(msg, list):
+                out = [r for r in (dispatch(m) for m in msg) if r is not None]
+                if not out:
+                    self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+                else:
+                    self._send_json(out, extra={"Mcp-Session-Id": "macos-cu"})
+                return
+            resp = dispatch(msg)
+            if resp is None:
+                self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+            else:
+                self._send_json(resp, extra={"Mcp-Session-Id": "macos-cu"})
+
+        def do_GET(self):
+            # No server-initiated streaming; MCP clients tolerate 405 here.
+            self.send_response(405); self.send_header("Content-Length", "0"); self.end_headers()
+
+        def do_DELETE(self):
+            self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer((host, port), Handler)
+    sys.stderr.write(f"macos-computer-use MCP (HTTP) listening on http://{host}:{port}/mcp\n")
+    sys.stderr.flush()
+    srv.serve_forever()
+
+# ---- entrypoint ------------------------------------------------------------
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--http":
+        # --http [HOST:]PORT   (default host 127.0.0.1)
+        spec = args[1] if len(args) > 1 else "127.0.0.1:8765"
+        host, _, port = spec.rpartition(":")
+        host = host or "127.0.0.1"
+        run_http(host, int(port), os.environ.get("MCP_TOKEN", ""))
+    else:
+        run_stdio()
 
 if __name__ == "__main__":
     main()

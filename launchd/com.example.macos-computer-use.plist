@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Edit the /Users/YOU paths, then:
+       cp this file to ~/Library/LaunchAgents/
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.macos-computer-use.plist
+     Runs the MCP server (HTTP, loopback) in your GUI login session. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.macos-computer-use</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/YOU/claude-computer-use/server.py</string>
+        <string>--http</string>
+        <string>127.0.0.1:8765</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/YOU/claude-computer-use</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/Users/YOU/claude-computer-use/mcp-http.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOU/claude-computer-use/mcp-http.log</string>
+</dict>
+</plist>
