@@ -1,0 +1,12 @@
+# compiled helper (build it with clang; see README)
+mac_input
+*.o
+*.dSYM/
+
+# screenshots / scratch
+*.png
+/tmp/
+
+# python
+__pycache__/
+*.pyc
