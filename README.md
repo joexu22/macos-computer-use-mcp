@@ -1,28 +1,15 @@
-# Robotic Computer Use Through JEPA: Discrete Intent-to-Action Control for macOS
+# macOS Computer Use
 
-<p>
-  <a href="https://colab.research.google.com/github/joexu22/macos-computer-use-mcp/blob/main/jepa_control/notebooks/Robotic_Computer_Use_JEPA_Colab.ipynb">
-    <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab">
-  </a>
-  &nbsp;
-  <a href="jepa_control/docs/results.html">Interactive D3.js Scientific Results</a>
-  &nbsp;·&nbsp;
-  <a href="ROADMAP.md">L1 → L4 Autopilot Roadmap</a>
-</p>
+This repository contains a voice-activated macOS assistant and a minimal MCP server for desktop control.
 
-> **Treating a personal computer as a robotic plant** — mapping raw multimodal user inputs (mouse, keyboard, trackpad, screen, voice) onto an extensible **Discrete Action ISA** (HID → OS/Accessibility → Compiled/Kernel) controlled by a sub-millisecond JEPA world model.
+The voice front end uses Gemini Live for audio and screen input and native macOS tools for actions. It is an early prototype with a hosted API dependency. See [voice/README.md](voice/README.md) for setup, permissions, modes, and tests.
 
-## Abstract
-
-Current vision-language computer-use agents rely on cloud VLM loops that incur 1–4 second latency per action, hallucinate completion without verifying state transitions, and gate real-time voice control (such as OpenAI Skydive) behind $100–$500/mo tiers. This repository explores an alternative formulation: **computer use as robotic control**. A desktop operating system is a deterministic robotic environment whose sensors are the framebuffer, Accessibility tree, and audio/camera streams, and whose actuators are a layered **Discrete Action Instruction Set Architecture (ISA)** spanning raw HID events (Layer 0), OS/Accessibility semantics (Layer 1), and compiled/shell/kernel-extensible primitives (Layer 2).
-
-Building on **INTACT-JEPA** (*Isomorphic Intent-to-Action Learning*), we train a joint-embedding predictive world model on reward-free `(obs_t, action_t, obs_{t+1})` desktop trajectories to predict discrete ISA commands directly from `(current_state, goal_intent)` with **zero action search**. On our initial `DesktopBench-v0` micro-benchmark (Apple Silicon MPS), a compact Discrete-ISA INTACT-JEPA reaches **100.0% closed-loop Macro Success Rate** (up from 0.8% untrained) with **0.00 bin click error** at **0.84 ms median inference latency** (~3,000× faster than cloud VLM round-trips).
+The JEPA experiment is kept separately for now and is not integrated into the voice assistant.
 
 ## Repository Components
 
-| Module | Role in the Architecture |
+| Module | Role |
 | --- | --- |
-| [`jepa_control/`](jepa_control/README.md) | **JEPA World Model & Benchmark** — Layered Discrete Action ISA (`isa.py`), `DiscreteIntactJEPA` (`model.py`), `DesktopBench-v0` closed-loop benchmark (`benchmark_env.py`, `train_eval.py`), and passive macOS trajectory recorder (`recorder.py`). |
 | [`voice/`](voice/README.md) | **Voice Front-End ("Cheap Skydive")** — Pay-as-you-go Gemini Live voice + live gridded screenshots + native macOS click-through HUD & highlight overlay + optional `--hands-free` VAD and experimental `--two-brain` planner. |
 | `server.py` + `mac_input.c` | **Zero-Dependency Actuator Layer (MCP)** — Pure-stdlib Python MCP server + ~90-line CoreGraphics C helper for local or remote (SSH/HTTP) macOS desktop actuation. |
 | [`research/`](research/README.md) | **Reference Submodules** — Clicky (`ai-waifu`, native Swift overlay & ScreenCaptureKit), `self-operating-computer`, `eigent`, and `py-gpt`. |
