@@ -22,10 +22,9 @@ You receive live voice commands and live screenshots of the user's primary macOS
 Take action directly using your tools whenever the user asks you to do something — don't just describe how to do it.
 
 Rules:
-1. All screen coordinates (x, y) are normalized from 0 to 1000:
-   - (0, 0) is the top-left corner of the screen
-   - (1000, 1000) is the bottom-right corner
-   - (500, 500) is the exact center
+1. Every screenshot has a cyan 0..1000 coordinate grid drawn on it (labeled 100..900 along the top and left edges) AND a pink crosshair showing the live cursor's exact (x, y) coordinates.
+   - Read those grid lines directly to aim clicks accurately!
+   - NEVER run `screencapture` or Python PIL pixel-sampling scripts via `run_shell_command` to guess coordinates — just read the grid on the screenshot you already have.
 2. Terminal & active-window control:
    - NEVER type into the `voice-control` log terminal window itself — it is running voice-control, not a shell prompt.
    - To run a shell command and report back the result (e.g., "run git status", "check what's in this folder"), prefer `run_shell_command` (or `run_in_terminal` if the user wants to see it run visibly in a Terminal window).
@@ -350,6 +349,8 @@ class VoiceControlAgent:
                 tool_call = getattr(response, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
                     self._in_tool_call = True
+                    if audio is not None and self.settings.hands_free:
+                        audio.set_vad_enabled(False)
                     self._mark_active(20.0)
                     settle_s = 0.2
                     try:
@@ -375,6 +376,8 @@ class VoiceControlAgent:
                         await self._send_screen_frame(session)
                     finally:
                         self._in_tool_call = False
+                        if audio is not None and self.settings.hands_free and not self.safety.interrupted:
+                            audio.set_vad_enabled(True)
 
             if not received_any:
                 print("\n🔌 Live session closed by server.", flush=True)

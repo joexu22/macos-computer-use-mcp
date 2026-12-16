@@ -147,8 +147,8 @@ def main() -> None:
     parser.add_argument(
         "--vad-threshold",
         type=float,
-        default=450.0,
-        help="Hands-free speech RMS threshold (default: 450.0; raise if room is noisy)",
+        default=800.0,
+        help="Hands-free speech RMS threshold (default: 800.0; raise if room is noisy)",
     )
     parser.add_argument(
         "--no-overlay",

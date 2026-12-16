@@ -189,11 +189,16 @@ def test_hands_free_vad_and_echo_gate() -> None:
         assert events == []
         assert audio.mic_queue.qsize() == 0
 
-        # Loud chunk triggers speech start + flushes 3 pre-roll + 1 loud chunk = 4
+        # Single loud spike (40ms) should NOT trigger (2-chunk debounce filters clicks/taps)
+        audio._input_callback(loud, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert events == []
+
+        # Second consecutive loud chunk triggers speech start + flushes pre-roll (maxlen=3)
         audio._input_callback(loud, 640, None, None)
         await asyncio.sleep(0.02)
         assert events == ["start"]
-        assert audio.mic_queue.qsize() == 4
+        assert audio.mic_queue.qsize() == 3
 
         # 3 quiet chunks (120ms) end speech
         for _ in range(3):

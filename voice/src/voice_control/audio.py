@@ -24,9 +24,10 @@ class AudioIO:
         chunk_ms: int = 40,
         preroll_ms: int = 320,
         hands_free: bool = False,
-        vad_rms_threshold: float = 450.0,
+        vad_rms_threshold: float = 800.0,
         vad_silence_ms: int = 900,
-        echo_tail_s: float = 0.25,
+        vad_min_speech_chunks: int = 2,
+        echo_tail_s: float = 0.6,
         on_speech_start: Callable[[], None] | None = None,
         on_speech_end: Callable[[], None] | None = None,
     ) -> None:
@@ -42,6 +43,7 @@ class AudioIO:
         self._vad_enabled = hands_free
         self._vad_rms_threshold = float(vad_rms_threshold)
         self._vad_silence_chunks_limit = max(1, int(vad_silence_ms / self._chunk_ms))
+        self._vad_min_speech_chunks = max(1, int(vad_min_speech_chunks))
         self._echo_tail_s = float(echo_tail_s)
         self._on_speech_start = on_speech_start
         self._on_speech_end = on_speech_end
@@ -50,6 +52,7 @@ class AudioIO:
         self._in_lock = threading.Lock()
         self._recording = False  # manual PTT active
         self._vad_speaking = False
+        self._vad_onset_chunks = 0
         self._vad_silence_chunks = 0
         self._preroll: collections.deque[bytes] = collections.deque(maxlen=preroll_chunks)
 
@@ -160,15 +163,18 @@ class AudioIO:
                     samples = np.frombuffer(chunk, dtype=np.int16)
                     rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
                     if not self._vad_speaking:
+                        self._preroll.append(chunk)
                         if rms >= self._vad_rms_threshold:
-                            self._vad_speaking = True
-                            self._vad_silence_chunks = 0
-                            to_send.extend(self._preroll)
-                            self._preroll.clear()
-                            to_send.append(chunk)
-                            fire_start = True
+                            self._vad_onset_chunks += 1
+                            if self._vad_onset_chunks >= self._vad_min_speech_chunks:
+                                self._vad_speaking = True
+                                self._vad_onset_chunks = 0
+                                self._vad_silence_chunks = 0
+                                to_send.extend(self._preroll)
+                                self._preroll.clear()
+                                fire_start = True
                         else:
-                            self._preroll.append(chunk)
+                            self._vad_onset_chunks = 0
                     else:
                         to_send.append(chunk)
                         if rms < self._vad_rms_threshold:

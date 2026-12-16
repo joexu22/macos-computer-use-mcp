@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageDraw
 import Quartz
 
 
@@ -27,6 +27,55 @@ def get_logical_screen_size() -> tuple[float, float]:
     return float(bounds.size.width), float(bounds.size.height)
 
 
+def get_cursor_norm() -> tuple[int, int]:
+    """Return current cursor position in normalized 0..1000 coordinates."""
+    w, h = get_logical_screen_size()
+    loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    nx = int(round(max(0.0, min(1000.0, (float(loc.x) / max(1.0, w)) * 1000.0))))
+    ny = int(round(max(0.0, min(1000.0, (float(loc.y) / max(1.0, h)) * 1000.0))))
+    return nx, ny
+
+
+def _draw_coordinate_grid(img: Image.Image) -> Image.Image:
+    """Draw a subtle 0..1000 coordinate grid + live cursor crosshair for accurate VLM clicking."""
+    w, h = img.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Subtle grid lines every 100 normalized units
+    for v in range(100, 1000, 100):
+        x = int(round((v / 1000.0) * w))
+        y = int(round((v / 1000.0) * h))
+        draw.line([(x, 0), (x, h)], fill=(0, 220, 255, 65), width=1)
+        draw.line([(0, y), (w, y)], fill=(0, 220, 255, 65), width=1)
+
+        # Compact high-contrast axis labels
+        lbl = str(v)
+        draw.rectangle([(x + 2, 2), (x + 28, 15)], fill=(0, 0, 0, 170))
+        draw.text((x + 4, 3), lbl, fill=(0, 240, 255, 240))
+        draw.rectangle([(2, y + 2), (28, y + 15)], fill=(0, 0, 0, 170))
+        draw.text((4, y + 3), lbl, fill=(0, 240, 255, 240))
+
+    # Live cursor crosshair + exact (x, y) tag
+    try:
+        cx_n, cy_n = get_cursor_norm()
+        cx = int(round((cx_n / 1000.0) * w))
+        cy = int(round((cy_n / 1000.0) * h))
+        r = 10
+        draw.ellipse([(cx - r, cy - r), (cx + r, cy + r)], outline=(255, 40, 120, 235), width=2)
+        draw.line([(cx - r - 4, cy), (cx + r + 4, cy)], fill=(255, 40, 120, 235), width=1)
+        draw.line([(cx, cy - r - 4), (cx, cy + r + 4)], fill=(255, 40, 120, 235), width=1)
+        tag = f"({cx_n},{cy_n})"
+        tx = min(w - 64, cx + 14)
+        ty = max(18, min(h - 18, cy - 8))
+        draw.rectangle([(tx - 2, ty - 1), (tx + 56, ty + 13)], fill=(0, 0, 0, 200))
+        draw.text((tx, ty), tag, fill=(255, 90, 160, 255))
+    except Exception:
+        pass
+
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
+
 def norm_to_logical(x_norm: float, y_norm: float) -> tuple[float, float]:
     """Convert normalized 0..1000 coordinates to macOS logical points."""
     width, height = get_logical_screen_size()
@@ -35,7 +84,11 @@ def norm_to_logical(x_norm: float, y_norm: float) -> tuple[float, float]:
     return (x_clamped / 1000.0) * width, (y_clamped / 1000.0) * height
 
 
-def capture_screen(max_width: int = 1280, jpeg_quality: int = 75) -> ScreenFrame:
+def capture_screen(
+    max_width: int = 1280,
+    jpeg_quality: int = 75,
+    annotate_grid: bool = True,
+) -> ScreenFrame:
     """Capture the main macOS display (including cursor) and resize to JPEG bytes."""
     logical_w, logical_h = get_logical_screen_size()
     fd, tmp_path = tempfile.mkstemp(prefix="vc_frame_", suffix=".jpg")
@@ -59,6 +112,8 @@ def capture_screen(max_width: int = 1280, jpeg_quality: int = 75) -> ScreenFrame
                 scale = max_width / float(img.width)
                 new_size = (max_width, max(1, int(img.height * scale)))
                 img = img.resize(new_size, Image.Resampling.BILINEAR)
+            if annotate_grid:
+                img = _draw_coordinate_grid(img)
             enc_w, enc_h = img.size
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=jpeg_quality, optimize=False)

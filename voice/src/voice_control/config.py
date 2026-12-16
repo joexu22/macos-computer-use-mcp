@@ -24,7 +24,7 @@ class Settings:
     confirm_sensitive: bool = True
     double_esc_window_s: float = 0.45
     hands_free: bool = False
-    vad_rms_threshold: float = 450.0
+    vad_rms_threshold: float = 800.0
     vad_silence_ms: int = 900
 
     @classmethod
@@ -36,7 +36,7 @@ class Settings:
         dry_run: bool = False,
         confirm_sensitive: bool = True,
         hands_free: bool = False,
-        vad_rms_threshold: float = 450.0,
+        vad_rms_threshold: float = 800.0,
     ) -> "Settings":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         resolved_model = model or os.getenv("GEMINI_LIVE_MODEL") or DEFAULT_LIVE_MODEL
