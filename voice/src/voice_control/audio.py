@@ -67,10 +67,12 @@ class AudioIO:
         self._out_stream: sd.RawOutputStream | None = None
 
     def set_vad_enabled(self, enabled: bool) -> None:
+        """Change runtime VAD independently of the initial hands-free setting."""
         with self._in_lock:
-            self._vad_enabled = enabled and self.hands_free
+            self._vad_enabled = enabled
             if not self._vad_enabled:
                 self._vad_speaking = False
+                self._vad_onset_chunks = 0
                 self._vad_silence_chunks = 0
 
     def set_recording(self, active: bool) -> None:

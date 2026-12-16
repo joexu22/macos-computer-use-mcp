@@ -66,8 +66,8 @@ class NullOverlay(OverlayController):
 
 
 STATE_STYLES: dict[str, tuple[tuple[float, float, float], str]] = {
-    "idle": ((0.55, 0.62, 0.72), "Skydive Lite  ·  Hold ⌃⌥⌘"),
-    "hands_free_idle": ((0.22, 0.78, 0.62), "Skydive Lite  ·  Hands-Free"),
+    "idle": ((0.55, 0.62, 0.72), "Hold ⌃⌥⌘  ·  ⌃⌥⌘ Space = persistent"),
+    "hands_free_idle": ((0.22, 0.78, 0.62), "Persistent ON  ·  ⌃⌥⌘ Space = persistent"),
     "listening": ((0.18, 0.85, 0.48), "Listening..."),
     "acting": ((0.20, 0.78, 0.98), "Acting"),
     "speaking": ((0.46, 0.56, 1.00), "Speaking..."),

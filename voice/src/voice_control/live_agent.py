@@ -116,6 +116,7 @@ class VoiceControlAgent:
     ) -> None:
         self.settings = settings
         self.text_only = text_only
+        self.persistent_mode = settings.hands_free
         self.overlay: OverlayController = overlay if overlay is not None else NullOverlay()
         self.safety = SafetyController(
             dry_run=settings.dry_run,
@@ -199,10 +200,9 @@ class VoiceControlAgent:
         hotkeys: HotkeyManager | None = None
         ptt_events: asyncio.Queue[str] = asyncio.Queue()
 
-        idle_state = "hands_free_idle" if self.settings.hands_free else "idle"
-
         def on_turn_start() -> None:
-            self.safety.reset_kill_switch()
+            if self.safety.interrupted:
+                return
             self._mark_active(20.0)
             self.overlay.set_status("listening")
             self._play_sfx(audio, sfx_listen_start)
@@ -231,9 +231,10 @@ class VoiceControlAgent:
             audio.start()
 
         def on_ptt_start() -> None:
+            self.safety.reset_kill_switch()
             if audio is not None:
                 audio.clear_output()
-                audio.set_vad_enabled(self.settings.hands_free)
+                audio.set_vad_enabled(self.persistent_mode)
                 audio.set_recording(True)
             on_turn_start()
 
@@ -242,20 +243,36 @@ class VoiceControlAgent:
                 audio.set_recording(False)
             on_turn_end()
 
+        def on_toggle_persistent() -> None:
+            self.persistent_mode = not self.persistent_mode
+            if self.persistent_mode:
+                self.safety.reset_kill_switch()
+            if audio is not None:
+                # Space upgrades the PTT chord: cancel recording without an end turn.
+                audio.set_recording(False)
+                audio.set_vad_enabled(self.persistent_mode)
+            self.overlay.set_status("hands_free_idle" if self.persistent_mode else "idle")
+            label = "Persistent ON" if self.persistent_mode else "Persistent OFF"
+            self.overlay.show_result(label)
+            self._play_sfx(audio, sfx_listen_start if self.persistent_mode else sfx_listen_send)
+            print(f"\n🎙️  {label} (⌃⌥⌘ Space)", flush=True)
+
         def on_kill_switch() -> None:
             self.safety.trigger_kill_switch()
+            self.persistent_mode = False
             self.overlay.set_status("stopped")
             if audio is not None:
                 audio.set_recording(False)
                 audio.set_vad_enabled(False)
                 audio.clear_output()
                 self._play_sfx(audio, sfx_kill_switch)
-            print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Press ⌃⌥⌘ to resume.", flush=True)
+            print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Persistent OFF. Hold ⌃⌥⌘ to talk; ⌃⌥⌘ Space to resume persistent.", flush=True)
 
         hotkeys = HotkeyManager(
             on_ptt_start=on_ptt_start,
             on_ptt_end=on_ptt_end,
             on_kill_switch=on_kill_switch,
+            on_toggle_persistent=on_toggle_persistent,
             double_esc_window_s=self.settings.double_esc_window_s,
         )
         hotkeys.start()
@@ -274,6 +291,7 @@ class VoiceControlAgent:
             else f"model={self.settings.model}"
         )
         print(f"🎙️  voice-control connected -> {brain_info} | {mode_label}{dry_label}")
+        print("⌃⌥⌘ Space = persistent ON/OFF (continuous hands-free listening).")
         print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
 
         attempt = 0
@@ -284,7 +302,10 @@ class VoiceControlAgent:
                         model=self.settings.model, config=live_config
                     ) as session:
                         attempt = 0
-                        self.overlay.set_status(idle_state)
+                        self.overlay.set_status(
+                            "stopped" if self.safety.interrupted else
+                            "hands_free_idle" if self.persistent_mode else "idle"
+                        )
                         await self._send_screen_frame(session)
 
                         tasks = [
@@ -432,13 +453,13 @@ class VoiceControlAgent:
 
                     if getattr(server_content, "turn_complete", False):
                         if not self.safety.interrupted:
-                            idle_state = "hands_free_idle" if self.settings.hands_free else "idle"
+                            idle_state = "hands_free_idle" if self.persistent_mode else "idle"
                             self.overlay.set_status(idle_state)
 
                 tool_call = getattr(response, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
                     self._in_tool_call = True
-                    if audio is not None and self.settings.hands_free:
+                    if audio is not None:
                         audio.set_vad_enabled(False)
                     self._mark_active(20.0)
                     settle_s = 0.2
@@ -474,8 +495,8 @@ class VoiceControlAgent:
                         await self._send_screen_frame(session)
                     finally:
                         self._in_tool_call = False
-                        if audio is not None and self.settings.hands_free and not self.safety.interrupted:
-                            audio.set_vad_enabled(True)
+                        if audio is not None:
+                            audio.set_vad_enabled(self.persistent_mode and not self.safety.interrupted)
 
             if not received_any:
                 print("\n🔌 Live session closed by server.", flush=True)

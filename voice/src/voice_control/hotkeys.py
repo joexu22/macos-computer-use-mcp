@@ -9,6 +9,7 @@ from typing import Callable
 import Quartz
 
 
+VK_SPACE = 49
 VK_ESCAPE = 53
 VK_RIGHT_COMMAND = 54
 VK_LEFT_COMMAND = 55
@@ -27,7 +28,7 @@ def _is_key_down(keycode: int) -> bool:
 
 
 class HotkeyManager:
-    """Monitors Control+Option+Command (push-to-talk) and double-Esc (instant kill switch) via Quartz."""
+    """Monitors PTT, Control+Option+Command+Space (persistent), and double-Esc."""
 
     def __init__(
         self,
@@ -35,12 +36,14 @@ class HotkeyManager:
         on_ptt_start: Callable[[], None],
         on_ptt_end: Callable[[], None],
         on_kill_switch: Callable[[], None],
+        on_toggle_persistent: Callable[[], None] | None = None,
         double_esc_window_s: float = 0.45,
         poll_interval_s: float = 0.02,
     ) -> None:
         self._on_ptt_start = on_ptt_start
         self._on_ptt_end = on_ptt_end
         self._on_kill_switch = on_kill_switch
+        self._on_toggle_persistent = on_toggle_persistent
         self._double_esc_window_s = double_esc_window_s
         self._poll_interval_s = poll_interval_s
 
@@ -66,20 +69,34 @@ class HotkeyManager:
     def _poll_loop(self) -> None:
         prev_esc = False
         last_esc_press = 0.0
+        prev_persistent = False
+        suppress_ptt = False
 
         while not self._stop_event.is_set():
             ctrl_down = _is_key_down(VK_LEFT_CONTROL) or _is_key_down(VK_RIGHT_CONTROL)
             opt_down = _is_key_down(VK_LEFT_OPTION) or _is_key_down(VK_RIGHT_OPTION)
             cmd_down = _is_key_down(VK_LEFT_COMMAND) or _is_key_down(VK_RIGHT_COMMAND)
             esc_down = _is_key_down(VK_ESCAPE)
+            space_down = _is_key_down(VK_SPACE)
 
             combo_down = ctrl_down and opt_down and cmd_down
-            if combo_down and not self._ptt_active:
+            persistent_down = combo_down and space_down and self._on_toggle_persistent is not None
+            if not combo_down:
+                suppress_ptt = False
+            if persistent_down:
+                # Upgrading PTT to a toggle cancels it without submitting a turn.
+                # The toggle callback also stops the caller's manual recording.
+                self._ptt_active = False
+                suppress_ptt = True
+                if not prev_persistent:
+                    self._on_toggle_persistent()
+            elif combo_down and not suppress_ptt and not self._ptt_active:
                 self._ptt_active = True
                 self._on_ptt_start()
             elif not combo_down and self._ptt_active:
                 self._ptt_active = False
                 self._on_ptt_end()
+            prev_persistent = persistent_down
 
             # Detect rising edge of Esc for double-tap kill switch
             if esc_down and not prev_esc:

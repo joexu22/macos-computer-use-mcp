@@ -1,12 +1,14 @@
 """Game feedback regressions without opening audio devices or moving the real cursor."""
 
 import asyncio
+from itertools import product
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
-from voice_control import actions, cli, sfx
+from voice_control import actions, cli, hotkeys, live_agent, sfx
 from voice_control.actions import MacController, SafetyController
 from voice_control.audio import AudioIO
 from voice_control.config import Settings
@@ -16,6 +18,210 @@ from voice_control.overlay import NullOverlay, OverlayController
 
 CUES = [sfx.sfx_listen_start, sfx.sfx_listen_send, sfx.sfx_action_hit,
         sfx.sfx_action_fail, sfx.sfx_kill_switch]
+
+
+def poll_key_states(monkeypatch, manager, states):
+    """Run the real polling loop with deterministic hardware states and no thread."""
+    index = 0
+    active = []
+
+    def advance(_):
+        nonlocal index
+        active.append(manager.ptt_active)
+        index += 1
+        if index == len(states):
+            manager._stop_event.set()
+
+    monkeypatch.setattr(hotkeys, "_is_key_down", lambda key: key in states[index])
+    monkeypatch.setattr(hotkeys.time, "sleep", advance)
+    monkeypatch.setattr(hotkeys.time, "monotonic", lambda: 10.0 + index * 0.02)
+    manager._poll_loop()
+    return active
+
+
+MODIFIER_SETS = list(product(
+    (hotkeys.VK_LEFT_CONTROL, hotkeys.VK_RIGHT_CONTROL),
+    (hotkeys.VK_LEFT_OPTION, hotkeys.VK_RIGHT_OPTION),
+    (hotkeys.VK_LEFT_COMMAND, hotkeys.VK_RIGHT_COMMAND),
+))
+
+
+@pytest.mark.parametrize("modifiers", MODIFIER_SETS)
+@pytest.mark.parametrize("release_first", range(4))
+def test_persistent_chord_upgrades_ptt_without_end(monkeypatch, modifiers, release_first):
+    events = []
+    manager = hotkeys.HotkeyManager(
+        on_ptt_start=lambda: events.append("start"),
+        on_ptt_end=lambda: events.append("end"),
+        on_kill_switch=lambda: events.append("kill"),
+        on_toggle_persistent=lambda: events.append("toggle"),
+    )
+    combo = set(modifiers)
+    chord = combo | {hotkeys.VK_SPACE}
+    released = chord - {(list(modifiers) + [hotkeys.VK_SPACE])[release_first]}
+    active = poll_key_states(monkeypatch, manager, [
+        set(), combo, combo, chord, chord, chord, released, released, set(),
+        combo, combo, set(),
+    ])
+    assert events == ["start", "toggle", "start", "end"]
+    assert active[1:3] == [True, True]
+    assert not any(active[3:9])
+    assert not manager.ptt_active
+
+
+def test_persistent_chord_rising_edges_and_double_escape(monkeypatch):
+    events = []
+    manager = hotkeys.HotkeyManager(
+        on_ptt_start=lambda: events.append("start"),
+        on_ptt_end=lambda: events.append("end"),
+        on_kill_switch=lambda: events.append("kill"),
+        on_toggle_persistent=lambda: events.append("toggle"),
+    )
+    combo = set(MODIFIER_SETS[0])
+    chord = combo | {hotkeys.VK_SPACE}
+    poll_key_states(monkeypatch, manager, [
+        {hotkeys.VK_SPACE}, chord, chord, combo, combo, chord, chord,
+        chord - {hotkeys.VK_LEFT_CONTROL}, chord, chord, set(),
+        {hotkeys.VK_ESCAPE}, {hotkeys.VK_ESCAPE}, set(), {hotkeys.VK_ESCAPE}, set(),
+    ])
+    assert events == ["toggle", "toggle", "toggle", "kill"]
+    assert not manager.ptt_active
+
+
+def test_optional_persistent_callback_preserves_ptt(monkeypatch):
+    events = []
+    manager = hotkeys.HotkeyManager(
+        on_ptt_start=lambda: events.append("start"),
+        on_ptt_end=lambda: events.append("end"),
+        on_kill_switch=lambda: events.append("kill"),
+    )
+    combo = set(MODIFIER_SETS[0])
+    poll_key_states(monkeypatch, manager, [combo, combo | {hotkeys.VK_SPACE}, combo, set()])
+    assert events == ["start", "end"]
+
+
+def test_vad_can_be_enabled_after_ptt_only_startup():
+    async def run():
+        events = []
+        audio = AudioIO(
+            asyncio.get_running_loop(), hands_free=False, vad_silence_ms=80,
+            on_speech_start=lambda: events.append("start"),
+            on_speech_end=lambda: events.append("end"),
+        )
+        loud = np.full(640, 2000, dtype="<i2").tobytes()
+        quiet = bytes(1280)
+
+        def feed(chunk, count=1):
+            for _ in range(count):
+                audio._input_callback(chunk, 640, None, None)
+
+        feed(loud, 3)
+        await asyncio.sleep(0)
+        assert events == [] and audio.mic_queue.empty()
+        audio.set_vad_enabled(True)
+        feed(loud, 2)
+        feed(quiet, 2)
+        await asyncio.sleep(0)
+        assert events == ["start", "end"] and not audio.mic_queue.empty()
+
+        # Disabling cancels onset debounce as well as an active utterance.
+        feed(loud)
+        audio.set_vad_enabled(False)
+        feed(loud, 3)
+        audio.set_vad_enabled(True)
+        feed(loud)
+        assert events == ["start", "end"]
+        feed(loud)
+        assert events == ["start", "end", "start"]
+        audio.set_vad_enabled(False)
+        feed(quiet, 3)
+        assert not audio._vad_speaking
+        assert events == ["start", "end", "start"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hands_free", [False, True])
+@pytest.mark.parametrize("muted", [False, True])
+def test_runtime_persistent_toggle_and_kill_switch(monkeypatch, capsys, hands_free, muted):
+    async def run():
+        overlay = OverlayController()
+        agent = VoiceControlAgent(
+            Settings(api_key="test", hands_free=hands_free, mute_sfx=muted), overlay=overlay,
+        )
+        manager = Mock()
+        factory = Mock(return_value=manager)
+        monkeypatch.setattr(live_agent, "HotkeyManager", factory)
+        monkeypatch.setattr(AudioIO, "start", lambda self: None)
+        connection = AsyncMock()
+        monkeypatch.setattr(live_agent.genai, "Client", Mock(return_value=SimpleNamespace(
+            aio=SimpleNamespace(live=SimpleNamespace(connect=Mock(return_value=connection))),
+        )))
+        agent._send_screen_frame = AsyncMock()
+
+        async def idle(*args):
+            await asyncio.Event().wait()
+
+        agent._receive_loop = idle
+        agent._screen_loop = idle
+
+        async def exercise(session, audio, ptt_events):
+            callbacks = factory.call_args.kwargs
+            toggle = callbacks["on_toggle_persistent"]
+            kill = callbacks["on_kill_switch"]
+            assert agent.persistent_mode is hands_free
+            assert audio._vad_enabled is hands_free
+
+            def assert_mode(enabled):
+                assert agent.persistent_mode is enabled
+                assert audio._vad_enabled is enabled
+                assert not audio._recording
+                label = "Persistent ON" if enabled else "Persistent OFF"
+                assert list(overlay._events.queue)[-2:] == [
+                    ("status", "hands_free_idle" if enabled else "idle", ""),
+                    ("result", label, "success"),
+                ]
+                cue = sfx.sfx_listen_start if enabled else sfx.sfx_listen_send
+                assert audio._sfx_pcm == (b"" if muted else cue())
+
+            # Exercise the actual three-key -> four-key callback transition.
+            callbacks["on_ptt_start"]()
+            assert audio._recording
+            toggle()
+            assert_mode(not hands_free)
+            toggle()
+            assert_mode(hands_free)
+            await asyncio.sleep(0)
+            assert list(ptt_events._queue) == ["start"]  # no spurious end/send
+            if not agent.persistent_mode:
+                toggle()
+            kill()
+            assert not agent.persistent_mode and not audio._vad_enabled
+            assert not audio._recording and agent.safety.interrupted
+            assert list(overlay._events.queue)[-1] == ("status", "stopped", "")
+            assert audio._sfx_pcm == (b"" if muted else sfx.sfx_kill_switch())
+            # A late VAD callback must not reset the kill switch.
+            audio._on_speech_start()
+            audio._on_speech_end()
+            assert agent.safety.interrupted
+            toggle()
+            assert_mode(True)
+            assert not agent.safety.interrupted
+            kill()
+            callbacks["on_ptt_start"]()
+            assert not agent.safety.interrupted and audio._recording
+            assert not agent.persistent_mode and not audio._vad_enabled
+            callbacks["on_ptt_end"]()
+            assert not audio._recording
+            agent.request_stop()
+
+        agent._audio_send_loop = exercise
+        await agent.run()
+        manager.start.assert_called_once()
+        manager.stop.assert_called_once()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert "Persistent ON" in output and "Persistent OFF" in output
 
 
 @pytest.mark.parametrize("cue", CUES)
@@ -209,14 +415,22 @@ def test_result_toast_is_compact_and_null_overlay_is_noop():
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-def test_receive_loop_feedback_and_kill_switch(monkeypatch, stopped):
+@pytest.mark.parametrize("hands_free,persistent_mode", [(False, False), (False, True), (True, False), (True, True)])
+def test_receive_loop_feedback_and_kill_switch(monkeypatch, stopped, hands_free, persistent_mode):
     from unittest.mock import AsyncMock, Mock
 
     async def run():
         overlay = OverlayController()
-        agent = VoiceControlAgent(Settings(), overlay=overlay)
-        audio = AudioIO(asyncio.get_running_loop())
-        dispatch = Mock(return_value={"result": "Clicked left"})
+        agent = VoiceControlAgent(Settings(hands_free=hands_free), overlay=overlay)
+        agent.persistent_mode = persistent_mode
+        audio = AudioIO(asyncio.get_running_loop(), hands_free=hands_free)
+        audio.set_vad_enabled(persistent_mode)
+
+        def execute(*args, **kwargs):
+            assert not audio._vad_enabled  # tool execution pauses dynamic VAD too
+            return {"result": "Clicked left"}
+
+        dispatch = Mock(side_effect=execute)
         monkeypatch.setattr("voice_control.live_agent.dispatch_tool_call", dispatch)
         agent._send_screen_frame = AsyncMock()
         if stopped:
@@ -246,6 +460,7 @@ def test_receive_loop_feedback_and_kill_switch(monkeypatch, stopped):
         session.send_tool_response.assert_awaited_once()
         if stopped:
             dispatch.assert_not_called()
+            assert not audio._vad_enabled
             assert audio._sfx_pcm == sfx.sfx_kill_switch()
             assert not audio._out_chunks and overlay._events.empty()
         else:
@@ -253,5 +468,6 @@ def test_receive_loop_feedback_and_kill_switch(monkeypatch, stopped):
             assert audio._sfx_pcm == sfx.sfx_action_hit()
             events = list(overlay._events.queue)
             assert any(e[0] == "result" and e[2] == "success" for e in events)
-            assert events[-1] == ("status", "idle", "")
+            assert audio._vad_enabled is persistent_mode
+            assert events[-1] == ("status", "hands_free_idle" if persistent_mode else "idle", "")
     asyncio.run(run())

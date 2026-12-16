@@ -7,10 +7,11 @@ A lightweight, voice-activated macOS desktop & terminal control assistant powere
 - **Game feel**: 70 ms ease-out cursor glides, crisp crosshairs/click hitmarkers, expanding shockwaves, and a floating result toast in the HUD. Five quiet procedural 24 kHz cues mark listening, sending, action success/failure, and stop. Cues mix with speech without waiting behind it; `--mute-sfx` keeps spoken responses and silences cues.
 - **Native floating HUD & screen highlight overlay**: Click-through top-center status pill (`Idle` / `Listening` / `Acting` / `Speaking` / `Stopped`) + glowing target rings & callout labels on clicks and `highlight(x, y, label)` — hidden from `screencapture` (`NSWindowSharingNone`) so Gemini always sees a clean screen.
 - **Push-to-talk voice (`Control + Option + Command`) with 320ms pre-roll**: Buffers the 320ms before you finish pressing the chord so first words are never clipped, streams 16 kHz PCM audio + live screenshots to Gemini Live, and plays back 24 kHz spoken responses.
+- **Persistent listening (`Control + Option + Command + Space`)**: Toggle continuous hands-free energy-VAD live, even without `--hands-free`. Either left or right modifiers work. The HUD shows “Persistent ON” / “Persistent OFF” with a quiet cue. Adding Space to held PTT cancels that manual recording without sending a turn; release the modifier chord before starting PTT again.
 - **15 macOS desktop & terminal tools**: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `type_and_submit`, `press_key`, `open_app`, `open_url` (auto-targets frontmost browser or explicit `app`), `run_shell_command`, `run_in_terminal`, `get_active_app`, `list_windows`, `highlight`, `wait`.
 - **Auto-reconnect & safety**:
   - Automatic session reconnect on network drops or server session timeouts.
-  - **Double-tap `Esc`** anywhere for instant kill switch (silences audio & aborts actions).
+  - **Double-tap `Esc`** anywhere for instant kill switch (silences audio, aborts actions, and turns persistent listening OFF). Toggle persistent back ON with `⌃⌥⌘ Space`, or hold `⌃⌥⌘` for a manual PTT override.
   - **Barge-in**: holding `Control + Option + Command` immediately silences the assistant and starts a new turn.
   - **Self-focus & destructive guards**: refuses to type into its own log window and prompts `[y/N]` before destructive shortcuts (`Cmd+Q`, `Cmd+Backspace`) or shell commands (`rm `, `sudo `, `git push --force`, etc.).
 
@@ -33,7 +34,7 @@ uv run voice-control --demo
 # Live voice + floating HUD + computer use (push-to-talk default)
 uv run voice-control
 
-# Continuous hands-free mode (energy-VAD + speaker echo gate; Esc×2 pauses, ⌃⌥⌘ overrides)
+# Start with persistent listening ON (⌃⌥⌘ Space toggles it live; Esc×2 turns it OFF)
 uv run voice-control --hands-free
 
 # Experimental two-brain mode (delegates complex tasks to Brain 2 verified planner)
