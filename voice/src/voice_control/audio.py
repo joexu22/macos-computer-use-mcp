@@ -1,17 +1,19 @@
-"""Low-latency bidirectional PCM audio I/O via sounddevice (PortAudio) with pre-roll buffer."""
+"""Low-latency bidirectional PCM audio I/O via sounddevice with pre-roll & optional hands-free VAD."""
 
 from __future__ import annotations
 
 import asyncio
 import collections
 import threading
+import time
+from typing import Callable
 
 import numpy as np
 import sounddevice as sd
 
 
 class AudioIO:
-    """Captures 16kHz int16 mic audio (with 320ms pre-roll) and plays 24kHz int16 model audio."""
+    """Captures 16kHz int16 mic audio (PTT or hands-free energy-VAD + echo gate) and plays 24kHz audio."""
 
     def __init__(
         self,
@@ -21,33 +23,61 @@ class AudioIO:
         output_rate: int = 24000,
         chunk_ms: int = 40,
         preroll_ms: int = 320,
+        hands_free: bool = False,
+        vad_rms_threshold: float = 450.0,
+        vad_silence_ms: int = 900,
+        echo_tail_s: float = 0.25,
+        on_speech_start: Callable[[], None] | None = None,
+        on_speech_end: Callable[[], None] | None = None,
     ) -> None:
         self._loop = loop
         self.input_rate = input_rate
         self.output_rate = output_rate
-        self._in_frames = int(input_rate * chunk_ms / 1000)
-        self._out_frames = int(output_rate * chunk_ms / 1000)
-        preroll_chunks = max(0, int(preroll_ms / max(1, chunk_ms)))
+        self._chunk_ms = max(10, int(chunk_ms))
+        self._in_frames = int(input_rate * self._chunk_ms / 1000)
+        self._out_frames = int(output_rate * self._chunk_ms / 1000)
+        preroll_chunks = max(0, int(preroll_ms / self._chunk_ms))
+
+        self.hands_free = hands_free
+        self._vad_enabled = hands_free
+        self._vad_rms_threshold = float(vad_rms_threshold)
+        self._vad_silence_chunks_limit = max(1, int(vad_silence_ms / self._chunk_ms))
+        self._echo_tail_s = float(echo_tail_s)
+        self._on_speech_start = on_speech_start
+        self._on_speech_end = on_speech_end
 
         self.mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=250)
         self._in_lock = threading.Lock()
-        self._recording = False
+        self._recording = False  # manual PTT active
+        self._vad_speaking = False
+        self._vad_silence_chunks = 0
         self._preroll: collections.deque[bytes] = collections.deque(maxlen=preroll_chunks)
 
         self._out_lock = threading.Lock()
         self._out_chunks: collections.deque[bytes] = collections.deque()
         self._out_leftover = b""
+        self._last_output_time = 0.0
 
         self._in_stream: sd.RawInputStream | None = None
         self._out_stream: sd.RawOutputStream | None = None
 
+    def set_vad_enabled(self, enabled: bool) -> None:
+        with self._in_lock:
+            self._vad_enabled = enabled and self.hands_free
+            if not self._vad_enabled:
+                self._vad_speaking = False
+                self._vad_silence_chunks = 0
+
     def set_recording(self, active: bool) -> None:
-        """Enable/disable recording; on enable, flush pre-roll chunks so first words aren't clipped."""
+        """Enable/disable manual PTT recording; on enable, flush pre-roll chunks."""
         flushed: list[bytes] = []
         with self._in_lock:
             if active and not self._recording:
-                flushed = list(self._preroll)
+                if not self._vad_speaking:
+                    flushed = list(self._preroll)
                 self._preroll.clear()
+                self._vad_speaking = False
+                self._vad_silence_chunks = 0
             self._recording = active
 
         for chunk in flushed:
@@ -58,16 +88,24 @@ class AudioIO:
             return
         with self._out_lock:
             self._out_chunks.append(pcm_bytes)
+            self._last_output_time = time.monotonic()
 
     def has_pending_output(self) -> bool:
         with self._out_lock:
             return bool(self._out_chunks or self._out_leftover)
+
+    def _is_speaker_active(self) -> bool:
+        with self._out_lock:
+            if self._out_chunks or self._out_leftover:
+                return True
+            return (time.monotonic() - self._last_output_time) < self._echo_tail_s
 
     def clear_output(self) -> None:
         """Immediately silence queued assistant audio (for barge-in or kill switch)."""
         with self._out_lock:
             self._out_chunks.clear()
             self._out_leftover = b""
+            self._last_output_time = 0.0
 
     def start(self) -> None:
         self._in_stream = sd.RawInputStream(
@@ -89,6 +127,7 @@ class AudioIO:
 
     def stop(self) -> None:
         self.set_recording(False)
+        self.set_vad_enabled(False)
         self.clear_output()
         if self._in_stream is not None:
             self._in_stream.stop()
@@ -101,11 +140,54 @@ class AudioIO:
 
     def _input_callback(self, indata, frames, time_info, status) -> None:
         chunk = bytes(indata)
+        fire_start = False
+        fire_end = False
+        to_send: list[bytes] = []
+
         with self._in_lock:
-            if not self._recording:
+            # Manual push-to-talk always takes priority
+            if self._recording:
+                to_send.append(chunk)
+            elif self._vad_enabled:
+                # Echo gate: don't trigger hands-free VAD on assistant's own speaker output
+                if self._is_speaker_active():
+                    self._preroll.clear()
+                    if self._vad_speaking:
+                        self._vad_speaking = False
+                        self._vad_silence_chunks = 0
+                        fire_end = True
+                else:
+                    samples = np.frombuffer(chunk, dtype=np.int16)
+                    rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
+                    if not self._vad_speaking:
+                        if rms >= self._vad_rms_threshold:
+                            self._vad_speaking = True
+                            self._vad_silence_chunks = 0
+                            to_send.extend(self._preroll)
+                            self._preroll.clear()
+                            to_send.append(chunk)
+                            fire_start = True
+                        else:
+                            self._preroll.append(chunk)
+                    else:
+                        to_send.append(chunk)
+                        if rms < self._vad_rms_threshold:
+                            self._vad_silence_chunks += 1
+                            if self._vad_silence_chunks >= self._vad_silence_chunks_limit:
+                                self._vad_speaking = False
+                                self._vad_silence_chunks = 0
+                                fire_end = True
+                        else:
+                            self._vad_silence_chunks = 0
+            else:
                 self._preroll.append(chunk)
-                return
-        self._loop.call_soon_threadsafe(self._push_mic_chunk, chunk)
+
+        if fire_start and self._on_speech_start is not None:
+            self._on_speech_start()
+        for c in to_send:
+            self._loop.call_soon_threadsafe(self._push_mic_chunk, c)
+        if fire_end and self._on_speech_end is not None:
+            self._on_speech_end()
 
     def _push_mic_chunk(self, chunk: bytes) -> None:
         if self.mic_queue.full():
@@ -136,6 +218,9 @@ class AudioIO:
                 else:
                     buf.extend(nxt[:rem])
                     self._out_leftover = nxt[rem:]
+
+            if buf:
+                self._last_output_time = time.monotonic()
 
         if len(buf) < needed:
             buf.extend(b"\x00" * (needed - len(buf)))

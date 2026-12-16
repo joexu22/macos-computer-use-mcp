@@ -29,8 +29,14 @@ Grant your Terminal app access in **System Settings → Privacy & Security** for
 # 4-second visual HUD & highlight self-demo (zero API cost)
 uv run voice-control --demo
 
-# Live voice + floating HUD + computer use (default)
+# Live voice + floating HUD + computer use (push-to-talk default)
 uv run voice-control
+
+# Continuous hands-free mode (energy-VAD + speaker echo gate; Esc×2 pauses, ⌃⌥⌘ overrides)
+uv run voice-control --hands-free
+
+# Adjust hands-free mic sensitivity if your room is noisy
+uv run voice-control --hands-free --vad-threshold 700
 
 # Safe dry-run (logs every tool call without clicking/typing)
 uv run voice-control --dry-run

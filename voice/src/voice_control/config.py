@@ -23,6 +23,9 @@ class Settings:
     dry_run: bool = False
     confirm_sensitive: bool = True
     double_esc_window_s: float = 0.45
+    hands_free: bool = False
+    vad_rms_threshold: float = 450.0
+    vad_silence_ms: int = 900
 
     @classmethod
     def from_env(
@@ -32,6 +35,8 @@ class Settings:
         fps: float | None = None,
         dry_run: bool = False,
         confirm_sensitive: bool = True,
+        hands_free: bool = False,
+        vad_rms_threshold: float = 450.0,
     ) -> "Settings":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         resolved_model = model or os.getenv("GEMINI_LIVE_MODEL") or DEFAULT_LIVE_MODEL
@@ -41,4 +46,6 @@ class Settings:
             fps=fps if fps is not None else 1.0,
             dry_run=dry_run,
             confirm_sensitive=confirm_sensitive,
+            hands_free=hands_free,
+            vad_rms_threshold=vad_rms_threshold,
         )

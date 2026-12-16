@@ -159,3 +159,52 @@ def test_overlay_controller_and_labels() -> None:
 
     assert _short_tool_label("run_shell_command", {"command": "git status"}) == "$ git status"
     assert _short_tool_label("open_url", {"url": "https://example.com"}) == "open_url(https://example.com)"
+
+
+def test_hands_free_vad_and_echo_gate() -> None:
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        events: list[str] = []
+        audio = AudioIO(
+            loop,
+            chunk_ms=40,
+            preroll_ms=120,
+            hands_free=True,
+            vad_rms_threshold=400.0,
+            vad_silence_ms=120,
+            echo_tail_s=0.2,
+            on_speech_start=lambda: events.append("start"),
+            on_speech_end=lambda: events.append("end"),
+        )
+
+        import numpy as np
+
+        quiet = (np.zeros(640, dtype=np.int16)).tobytes()
+        loud = (np.full(640, 2000, dtype=np.int16)).tobytes()
+
+        # Quiet chunks stay in pre-roll and don't trigger VAD
+        for _ in range(3):
+            audio._input_callback(quiet, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert events == []
+        assert audio.mic_queue.qsize() == 0
+
+        # Loud chunk triggers speech start + flushes 3 pre-roll + 1 loud chunk = 4
+        audio._input_callback(loud, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert events == ["start"]
+        assert audio.mic_queue.qsize() == 4
+
+        # 3 quiet chunks (120ms) end speech
+        for _ in range(3):
+            audio._input_callback(quiet, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert events == ["start", "end"]
+
+        # Echo gate: while speaker has queued output, loud mic input must NOT trigger VAD
+        audio.enqueue_output(b"\x01\x02" * 640)
+        audio._input_callback(loud, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert events == ["start", "end"]
+
+    asyncio.run(_run())

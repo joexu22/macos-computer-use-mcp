@@ -140,6 +140,17 @@ def main() -> None:
         help="Type commands in the terminal instead of using microphone/speaker",
     )
     parser.add_argument(
+        "--hands-free",
+        action="store_true",
+        help="Enable continuous hands-free listening with energy-VAD & speaker echo gate",
+    )
+    parser.add_argument(
+        "--vad-threshold",
+        type=float,
+        default=450.0,
+        help="Hands-free speech RMS threshold (default: 450.0; raise if room is noisy)",
+    )
+    parser.add_argument(
         "--no-overlay",
         action="store_true",
         help="Disable the floating macOS HUD pill & screen highlight overlay",
@@ -161,6 +172,8 @@ def main() -> None:
         fps=args.fps,
         dry_run=args.dry_run,
         confirm_sensitive=not args.no_confirm,
+        hands_free=args.hands_free,
+        vad_rms_threshold=args.vad_threshold,
     )
 
     if args.check_permissions:

@@ -121,38 +121,53 @@ class VoiceControlAgent:
         hotkeys: HotkeyManager | None = None
         ptt_events: asyncio.Queue[str] = asyncio.Queue()
 
+        idle_state = "hands_free_idle" if self.settings.hands_free else "idle"
+
+        def on_turn_start() -> None:
+            self.safety.reset_kill_switch()
+            self._mark_active(20.0)
+            self.overlay.set_status("listening")
+            loop.call_soon_threadsafe(ptt_events.put_nowait, "start")
+
+        def on_turn_end() -> None:
+            self._mark_active(15.0)
+            self.overlay.set_status("acting", "thinking...")
+            loop.call_soon_threadsafe(ptt_events.put_nowait, "end")
+
         if not self.text_only:
             audio = AudioIO(
                 loop,
                 input_rate=self.settings.input_sample_rate,
                 output_rate=self.settings.output_sample_rate,
                 chunk_ms=self.settings.audio_chunk_ms,
+                hands_free=self.settings.hands_free,
+                vad_rms_threshold=self.settings.vad_rms_threshold,
+                vad_silence_ms=self.settings.vad_silence_ms,
+                on_speech_start=on_turn_start,
+                on_speech_end=on_turn_end,
             )
             audio.start()
 
         def on_ptt_start() -> None:
-            self.safety.reset_kill_switch()
-            self._mark_active(20.0)
-            self.overlay.set_status("listening")
             if audio is not None:
                 audio.clear_output()
+                audio.set_vad_enabled(self.settings.hands_free)
                 audio.set_recording(True)
-            loop.call_soon_threadsafe(ptt_events.put_nowait, "start")
+            on_turn_start()
 
         def on_ptt_end() -> None:
             if audio is not None:
                 audio.set_recording(False)
-            self._mark_active(15.0)
-            self.overlay.set_status("acting", "thinking...")
-            loop.call_soon_threadsafe(ptt_events.put_nowait, "end")
+            on_turn_end()
 
         def on_kill_switch() -> None:
             self.safety.trigger_kill_switch()
             self.overlay.set_status("stopped")
             if audio is not None:
                 audio.set_recording(False)
+                audio.set_vad_enabled(False)
                 audio.clear_output()
-            print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Actions paused until next turn.", flush=True)
+            print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Press ⌃⌥⌘ to resume.", flush=True)
 
         hotkeys = HotkeyManager(
             on_ptt_start=on_ptt_start,
@@ -163,7 +178,12 @@ class VoiceControlAgent:
         hotkeys.start()
 
         print("\033]0;voice-control (background)\007", end="", flush=True)
-        mode_label = "TEXT-ONLY" if self.text_only else "VOICE (hold Control+Option+Command to talk)"
+        if self.text_only:
+            mode_label = "TEXT-ONLY"
+        elif self.settings.hands_free:
+            mode_label = f"HANDS-FREE VAD (threshold={self.settings.vad_rms_threshold:.0f}, ⌃⌥⌘ override)"
+        else:
+            mode_label = "VOICE (hold Control+Option+Command to talk)"
         dry_label = " [DRY-RUN]" if self.settings.dry_run else ""
         print(f"🎙️  voice-control connected -> model={self.settings.model} | {mode_label}{dry_label}")
         print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
@@ -176,7 +196,7 @@ class VoiceControlAgent:
                         model=self.settings.model, config=live_config
                     ) as session:
                         attempt = 0
-                        self.overlay.set_status("idle")
+                        self.overlay.set_status(idle_state)
                         await self._send_screen_frame(session)
 
                         tasks = [
@@ -324,7 +344,8 @@ class VoiceControlAgent:
 
                     if getattr(server_content, "turn_complete", False):
                         if not self.safety.interrupted:
-                            self.overlay.set_status("idle")
+                            idle_state = "hands_free_idle" if self.settings.hands_free else "idle"
+                            self.overlay.set_status(idle_state)
 
                 tool_call = getattr(response, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
