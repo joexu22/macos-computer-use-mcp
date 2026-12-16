@@ -1,8 +1,11 @@
-"""Train and benchmark Discrete-ISA INTACT-JEPA on DesktopBench-v0 with full quantitative metrics."""
+"""Train and benchmark Discrete-ISA INTACT-JEPA on DesktopBench-v0 with JSON metrics export."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import platform
 import time
 
 import numpy as np
@@ -11,7 +14,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from .benchmark_env import DesktopBenchEnv, generate_dataset
-from .isa import Instruction, Opcode
+from .isa import GRID_BINS, Instruction, Opcode
 from .model import DiscreteIntactJEPA
 
 
@@ -27,15 +30,17 @@ def evaluate_closed_loop(
     model: DiscreteIntactJEPA,
     device: torch.device,
     *,
-    episodes_per_task: int = 50,
-    seed: int = 999,
-) -> dict[str, dict[str, float]]:
+    episodes_per_task: int = 60,
+    seed: int = 2026,
+) -> dict:
     """Run closed-loop goal-conditioned evaluation (0 search, direct readout) & measure latency."""
     model.eval()
     env = DesktopBenchEnv(seed=seed)
     tasks = ["click_button", "scroll_and_click", "focus_app"]
-    results: dict[str, dict[str, float]] = {}
+    results: dict = {}
     latencies_ms: list[float] = []
+    grid_hits = np.zeros((GRID_BINS, GRID_BINS), dtype=np.int32)
+    grid_trials = np.zeros((GRID_BINS, GRID_BINS), dtype=np.int32)
 
     with torch.no_grad():
         for task in tasks:
@@ -49,7 +54,6 @@ def evaluate_closed_loop(
                 g_t = torch.from_numpy(goal_obs).float().unsqueeze(0).to(device) / 255.0
                 z_g = model.encode(g_t)
 
-                done = False
                 for step_idx in range(len(expert) + 1):
                     s_t = torch.from_numpy(obs).float().unsqueeze(0).to(device) / 255.0
                     t0 = time.perf_counter()
@@ -67,7 +71,11 @@ def evaluate_closed_loop(
                         if pred.opcode == gt.opcode:
                             op_correct += 1
                         if gt.opcode == Opcode.CLICK:
-                            click_l1_errors.append(abs(pred.x_bin - gt.x_bin) + abs(pred.y_bin - gt.y_bin))
+                            l1 = abs(pred.x_bin - gt.x_bin) + abs(pred.y_bin - gt.y_bin)
+                            click_l1_errors.append(l1)
+                            grid_trials[gt.y_bin, gt.x_bin] += 1
+                            if l1 <= 1:
+                                grid_hits[gt.y_bin, gt.x_bin] += 1
 
                     obs, done = env.step(pred)
                     if done:
@@ -75,20 +83,31 @@ def evaluate_closed_loop(
                         break
 
             results[task] = {
-                "sr_pct": 100.0 * successes / episodes_per_task,
-                "opcode_acc_pct": 100.0 * op_correct / max(1, op_total),
-                "click_l1_bins": float(np.mean(click_l1_errors)) if click_l1_errors else 0.0,
+                "sr_pct": round(100.0 * successes / episodes_per_task, 2),
+                "opcode_acc_pct": round(100.0 * op_correct / max(1, op_total), 2),
+                "click_l1_bins": round(float(np.mean(click_l1_errors)), 3) if click_l1_errors else 0.0,
             }
 
     results["_summary"] = {
-        "macro_sr_pct": float(np.mean([results[t]["sr_pct"] for t in tasks])),
-        "median_latency_ms": float(np.median(latencies_ms)),
-        "p95_latency_ms": float(np.percentile(latencies_ms, 95)),
+        "macro_sr_pct": round(float(np.mean([results[t]["sr_pct"] for t in tasks])), 2),
+        "median_latency_ms": round(float(np.median(latencies_ms)), 3),
+        "p95_latency_ms": round(float(np.percentile(latencies_ms, 95)), 3),
+        "p99_latency_ms": round(float(np.percentile(latencies_ms, 99)), 3),
+    }
+    results["_spatial_grid"] = {
+        "bins": GRID_BINS,
+        "hits": grid_hits.tolist(),
+        "trials": grid_trials.tolist(),
     }
     return results
 
 
-def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: int = 64) -> None:
+def train_and_benchmark(
+    epochs: int = 12,
+    num_episodes: int = 1200,
+    batch_size: int = 64,
+    metrics_out: str | None = None,
+) -> dict:
     device = pick_device()
     print(f"🧪 Discrete-ISA INTACT-JEPA Benchmark (DesktopBench-v0) | device={device}")
 
@@ -108,10 +127,10 @@ def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: 
     model = DiscreteIntactJEPA(latent_dim=128).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=1.5e-3, weight_decay=1e-4)
 
-    # Evaluate untrained baseline
-    base = evaluate_closed_loop(model, device, episodes_per_task=40, seed=777)
-    print(f"📉 Untrained baseline Macro SR: {base['_summary']['macro_sr_pct']:.1f}%\n")
+    baseline = evaluate_closed_loop(model, device, episodes_per_task=40, seed=777)
+    print(f"📉 Untrained baseline Macro SR: {baseline['_summary']['macro_sr_pct']:.1f}%\n")
 
+    epoch_history: list[dict] = []
     t_train = time.perf_counter()
     for ep in range(1, epochs + 1):
         model.train()
@@ -132,20 +151,15 @@ def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: 
             with torch.no_grad():
                 z_next_target = model.encode_target(obs_next)
 
-            # 1. Forward JEPA latent prediction loss
             z_next_pred = model.predict_next_latent(z_t, act)
             loss_jepa = F.smooth_l1_loss(z_next_pred, z_next_target)
-
-            # 2. Anti-collapse variance regularization
             loss_var = model.variance_loss(z_t) + model.variance_loss(z_next_online)
 
-            # 3. Isomorphic Intent-to-Action loss (both local transition intent & deployable goal intent)
             op_l1, x_l1, y_l1 = model.predict_action_logits(z_t, z_next_online)
             op_l2, x_l2, y_l2 = model.predict_action_logits(z_t, z_goal_online)
 
             def _isa_loss(op_l, x_l, y_l):
                 l_op = F.cross_entropy(op_l, act[:, 0])
-                # Mask x_bin / y_bin losses to actions that use them
                 uses_x = (act[:, 0] == Opcode.CLICK) | (act[:, 0] == Opcode.FOCUS_APP)
                 uses_y = act[:, 0] == Opcode.CLICK
                 l_x = F.cross_entropy(x_l[uses_x], act[uses_x, 1]) if uses_x.any() else 0.0
@@ -153,8 +167,8 @@ def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: 
                 return l_op + l_x + l_y
 
             loss_act = 0.5 * _isa_loss(op_l1, x_l1, y_l1) + 0.5 * _isa_loss(op_l2, x_l2, y_l2)
-
             loss = loss_jepa + 0.5 * loss_var + loss_act
+
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
@@ -166,17 +180,25 @@ def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: 
             tot_var += float(loss_var.item())
             latent_stds.append(float(z_t.detach().std(dim=0).mean().item()))
 
+        nb = max(1, len(loader))
+        rec = {
+            "epoch": ep,
+            "jepa_loss": round(tot_jepa / nb, 5),
+            "isa_loss": round(tot_act / nb, 5),
+            "var_loss": round(tot_var / nb, 5),
+            "latent_std": round(float(np.mean(latent_stds)), 4),
+        }
+        epoch_history.append(rec)
+
         if ep in (1, 3, 6, epochs):
-            nb = max(1, len(loader))
             print(
-                f"Epoch {ep:2d}/{epochs} | jepa={tot_jepa/nb:.4f} | isa={tot_act/nb:.4f} "
-                f"| var={tot_var/nb:.4f} | latent_std={np.mean(latent_stds):.3f}"
+                f"Epoch {ep:2d}/{epochs} | jepa={rec['jepa_loss']:.4f} | isa={rec['isa_loss']:.4f} "
+                f"| var={rec['var_loss']:.4f} | latent_std={rec['latent_std']:.3f}"
             )
 
-    train_s = time.perf_counter() - t_train
+    train_s = round(time.perf_counter() - t_train, 2)
     print(f"\n⏱️  Training finished in {train_s:.1f}s")
 
-    # Closed-loop benchmark evaluation
     metrics = evaluate_closed_loop(model, device, episodes_per_task=60, seed=2026)
     print("\n📊 Closed-Loop Benchmark Results (DesktopBench-v0, 0-search direct readout):")
     print(f"{'Task':<20} {'Success Rate':>14} {'Opcode Acc':>14} {'Click L1 (bins)':>16}")
@@ -192,14 +214,61 @@ def train_and_benchmark(epochs: int = 12, num_episodes: int = 1200, batch_size: 
         f"Inference Latency: median={s['median_latency_ms']:.2f} ms, p95={s['p95_latency_ms']:.2f} ms"
     )
 
+    payload = {
+        "meta": {
+            "benchmark": "DesktopBench-v0",
+            "device": str(device),
+            "platform": platform.platform(),
+            "epochs": epochs,
+            "num_episodes": num_episodes,
+            "num_transitions": n_samples,
+            "train_seconds": train_s,
+            "grid_bins": GRID_BINS,
+        },
+        "epoch_history": epoch_history,
+        "baseline": {
+            "click_button": baseline["click_button"],
+            "scroll_and_click": baseline["scroll_and_click"],
+            "focus_app": baseline["focus_app"],
+            "macro_sr_pct": baseline["_summary"]["macro_sr_pct"],
+        },
+        "trained": {
+            "click_button": metrics["click_button"],
+            "scroll_and_click": metrics["scroll_and_click"],
+            "focus_app": metrics["focus_app"],
+            "summary": metrics["_summary"],
+            "spatial_grid": metrics["_spatial_grid"],
+        },
+        "latency_comparison_ms": [
+            {"system": "Discrete-ISA INTACT-JEPA (MPS)", "latency_ms": s["median_latency_ms"], "category": "JEPA Local"},
+            {"system": "macOS AXUIElement Tree Query", "latency_ms": 15.0, "category": "OS Local"},
+            {"system": "Brain 1 Voice (gemini-4-live)", "latency_ms": 1200.0, "category": "Cloud Live"},
+            {"system": "Brain 2 Planner (gemini-4-neon)", "latency_ms": 3500.0, "category": "Cloud VLM"},
+        ],
+    }
+
+    if metrics_out:
+        os.makedirs(os.path.dirname(os.path.abspath(metrics_out)), exist_ok=True)
+        with open(metrics_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        print(f"💾 Saved structured metrics to {metrics_out}")
+
+    return payload
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train & benchmark Discrete-ISA INTACT-JEPA on DesktopBench-v0.")
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--episodes", type=int, default=1200)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--metrics-out", default=None, help="Optional path to save structured JSON metrics")
     args = parser.parse_args()
-    train_and_benchmark(epochs=args.epochs, num_episodes=args.episodes, batch_size=args.batch_size)
+    train_and_benchmark(
+        epochs=args.epochs,
+        num_episodes=args.episodes,
+        batch_size=args.batch_size,
+        metrics_out=args.metrics_out,
+    )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,13 @@
 # Robotic Computer Use Through JEPA: Discrete Intent-to-Action Control for macOS
 
+<p>
+  <a href="https://colab.research.google.com/github/joexu22/macos-computer-use-mcp/blob/main/jepa_control/notebooks/Robotic_Computer_Use_JEPA_Colab.ipynb">
+    <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab">
+  </a>
+  &nbsp;
+  <a href="jepa_control/docs/results.html">Interactive D3.js Scientific Results</a>
+</p>
+
 > **Treating a personal computer as a robotic plant** — mapping raw multimodal user inputs (mouse, keyboard, trackpad, screen, voice) onto an extensible **Discrete Action ISA** (HID → OS/Accessibility → Compiled/Kernel) controlled by a sub-millisecond JEPA world model.
 
 ## Abstract
