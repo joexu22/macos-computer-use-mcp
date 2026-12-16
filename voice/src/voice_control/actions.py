@@ -130,6 +130,18 @@ class SafetyController:
         return True, "ok"
 
 
+BROWSERS: set[str] = {
+    "Safari",
+    "Google Chrome",
+    "Arc",
+    "Brave Browser",
+    "Firefox",
+    "Microsoft Edge",
+    "Orion",
+    "Chromium",
+}
+
+
 class MacController:
     """Executes mouse, keyboard, and app actions on macOS."""
 
@@ -407,17 +419,33 @@ class MacController:
             return f"Failed to open {name!r}: {proc.stderr.strip()}"
         return f"Opened application {name!r}."
 
-    def open_url(self, url: str) -> str:
+    def open_url(self, url: str, app: str | None = None) -> str:
         u = url.strip()
         if not (u.startswith("https://") or u.startswith("http://")):
             return "Refused: open_url only allows http:// or https:// URLs."
-        ok, msg = self.safety.check_allowed(f"open_url({u!r})")
+        app_name = app.strip() if app else None
+        if not app_name:
+            active = self.get_active_app().removeprefix("Active app: ").strip()
+            if active in BROWSERS:
+                app_name = active
+        desc = f"open_url({u!r}, app={app_name!r})" if app_name else f"open_url({u!r})"
+        ok, msg = self.safety.check_allowed(desc)
         if not ok:
             return msg
 
-        proc = subprocess.run(["open", u], capture_output=True, text=True, timeout=5)
+        cmd = ["open", "-a", app_name, u] if app_name else ["open", u]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         if proc.returncode != 0:
             return f"Failed to open URL: {proc.stderr.strip()}"
+        if app_name:
+            escaped = app_name.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(
+                ["osascript", "-e", f'tell application "{escaped}" to activate'],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            return f"Opened {u} in {app_name} and brought it to the front."
         return f"Opened URL {u}."
 
     def get_active_app(self) -> str:

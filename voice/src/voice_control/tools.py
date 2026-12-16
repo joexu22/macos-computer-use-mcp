@@ -180,11 +180,18 @@ def build_computer_use_tools() -> types.Tool:
         ),
         types.FunctionDeclaration(
             name="open_url",
-            description="Open an http:// or https:// URL in the default browser.",
+            description=(
+                "Open an http:// or https:// URL in the default browser or a specific browser app "
+                "(e.g. app='Safari' or app='Google Chrome') and bring it to the front."
+            ),
             parameters=types.Schema(
                 type=types.Type.OBJECT,
                 properties={
                     "url": types.Schema(type=types.Type.STRING, description="HTTP/HTTPS URL to open"),
+                    "app": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional specific browser app name (e.g. 'Safari', 'Google Chrome')",
+                    ),
                 },
                 required=["url"],
             ),
@@ -256,7 +263,10 @@ def dispatch_tool_call(controller: MacController, name: str, args: dict[str, Any
         elif name == "open_app":
             res = controller.open_app(app_name=str(a["app_name"]))
         elif name == "open_url":
-            res = controller.open_url(url=str(a["url"]))
+            res = controller.open_url(
+                url=str(a["url"]),
+                app=str(a["app"]) if a.get("app") else None,
+            )
         elif name == "get_active_app":
             res = controller.get_active_app()
         elif name == "wait":

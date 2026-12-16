@@ -49,6 +49,7 @@ class VoiceControlAgent:
         )
         self.controller = MacController(self.safety)
         self._active_until = 0.0
+        self._in_tool_call = False
         self._stop_event = asyncio.Event()
 
     def _mark_active(self, seconds: float = 15.0) -> None:
@@ -170,7 +171,11 @@ class VoiceControlAgent:
         interval = 1.0 / max(0.2, self.settings.fps)
         while not self._stop_event.is_set():
             await asyncio.sleep(interval)
-            if time.monotonic() <= self._active_until and not self.safety.interrupted:
+            if (
+                time.monotonic() <= self._active_until
+                and not self.safety.interrupted
+                and not self._in_tool_call
+            ):
                 await self._send_screen_frame(session)
 
     async def _audio_send_loop(
@@ -238,24 +243,28 @@ class VoiceControlAgent:
 
                 tool_call = getattr(response, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
+                    self._in_tool_call = True
                     self._mark_active(20.0)
-                    responses: list[types.FunctionResponse] = []
-                    for fc in tool_call.function_calls:
-                        name = fc.name
-                        args = dict(fc.args) if fc.args else {}
-                        print(f"\n⚙️  [tool] {name}({args})", flush=True)
-                        result = await asyncio.to_thread(
-                            dispatch_tool_call, self.controller, name, args
-                        )
-                        print(f"   -> {result}", flush=True)
-                        responses.append(
-                            types.FunctionResponse(name=name, id=fc.id, response=result)
-                        )
+                    try:
+                        responses: list[types.FunctionResponse] = []
+                        for fc in tool_call.function_calls:
+                            name = fc.name
+                            args = dict(fc.args) if fc.args else {}
+                            print(f"\n⚙️  [tool] {name}({args})", flush=True)
+                            result = await asyncio.to_thread(
+                                dispatch_tool_call, self.controller, name, args
+                            )
+                            print(f"   -> {result}", flush=True)
+                            responses.append(
+                                types.FunctionResponse(name=name, id=fc.id, response=result)
+                            )
 
-                    # Send fresh screen frame right after tool execution so Gemini sees the effect
-                    await asyncio.sleep(0.15)
-                    await self._send_screen_frame(session)
-                    await session.send_tool_response(function_responses=responses)
+                        # Send tool response FIRST before streaming a fresh post-action frame
+                        await session.send_tool_response(function_responses=responses)
+                        await asyncio.sleep(0.2)
+                        await self._send_screen_frame(session)
+                    finally:
+                        self._in_tool_call = False
 
             if not received_any:
                 print("\n🔌 Live session closed by server.", flush=True)
