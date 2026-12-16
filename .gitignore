@@ -12,6 +12,7 @@ __pycache__/
 *.pyc
 .venv/
 voice/.venv/
+jepa_control/.venv/
 
 # secrets
 .env
