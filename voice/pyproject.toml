@@ -13,9 +13,15 @@ dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.4.0",
     "pynput>=1.7.7",
+    "pyobjc-framework-Cocoa>=10.3",
     "pyobjc-framework-Quartz>=10.3",
     "python-dotenv>=1.0.1",
     "sounddevice>=0.5.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
 ]
 
 [project.scripts]

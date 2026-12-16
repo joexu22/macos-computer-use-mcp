@@ -202,6 +202,31 @@ def build_computer_use_tools() -> types.Tool:
             parameters=types.Schema(type=types.Type.OBJECT, properties={}),
         ),
         types.FunctionDeclaration(
+            name="list_windows",
+            description=(
+                "List currently visible on-screen macOS windows with app name, title, "
+                "and normalized 0..1000 bounding boxes."
+            ),
+            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="highlight",
+            description=(
+                "Draw a glowing click-through target ring and optional label over a screen coordinate "
+                "(0..1000) to visually point something out to the user (Skydive/Clicky style)."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "x": types.Schema(type=types.Type.NUMBER, description="Normalized X (0..1000)"),
+                    "y": types.Schema(type=types.Type.NUMBER, description="Normalized Y (0..1000)"),
+                    "label": types.Schema(type=types.Type.STRING, description="Short callout label"),
+                    "duration": types.Schema(type=types.Type.NUMBER, description="Seconds to display (default 2.5)"),
+                },
+                required=["x", "y"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="wait",
             description="Pause briefly (0.1 to 5.0 seconds) while an app or page finishes loading.",
             parameters=types.Schema(
@@ -269,6 +294,15 @@ def dispatch_tool_call(controller: MacController, name: str, args: dict[str, Any
             )
         elif name == "get_active_app":
             res = controller.get_active_app()
+        elif name == "list_windows":
+            res = controller.list_windows()
+        elif name == "highlight":
+            res = controller.highlight(
+                x=float(a["x"]),
+                y=float(a["y"]),
+                label=str(a.get("label", "")),
+                duration=float(a.get("duration", 2.5)),
+            )
         elif name == "wait":
             res = controller.wait(seconds=float(a["seconds"]))
         else:

@@ -5,11 +5,11 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
-from typing import Iterable
+from typing import Callable, Iterable
 
 import Quartz
 
-from .screen import norm_to_logical
+from .screen import get_logical_screen_size, norm_to_logical
 
 
 # macOS US-ANSI virtual keycodes
@@ -145,8 +145,60 @@ BROWSERS: set[str] = {
 class MacController:
     """Executes mouse, keyboard, and app actions on macOS."""
 
-    def __init__(self, safety: SafetyController) -> None:
+    def __init__(
+        self,
+        safety: SafetyController,
+        on_visual_cue: Callable[[float, float, str, float], None] | None = None,
+    ) -> None:
         self.safety = safety
+        self._on_visual_cue = on_visual_cue
+
+    def _emit_cue(self, x: float, y: float, label: str = "", duration: float = 1.2) -> None:
+        if self._on_visual_cue is not None:
+            try:
+                self._on_visual_cue(x, y, label, duration)
+            except Exception:
+                pass
+
+    def highlight(self, x: float, y: float, label: str = "", duration: float = 2.5) -> str:
+        """Draw a glowing click-through target ring + optional label on screen."""
+        dur = max(0.5, min(8.0, float(duration)))
+        ok, msg = self.safety.check_allowed(
+            f"highlight({x:.0f}, {y:.0f}, label={label!r}, duration={dur:.1f}s)"
+        )
+        if not ok:
+            return msg
+        self._emit_cue(x, y, label or "Here", dur)
+        return f"Highlighted ({x:.0f}, {y:.0f}) with label {label!r} for {dur:.1f}s."
+
+    def list_windows(self) -> str:
+        """List visible on-screen windows with app name, title, and normalized 0..1000 bounds."""
+        sw, sh = get_logical_screen_size()
+        opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        win_list = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []
+        lines: list[str] = []
+        for w in win_list:
+            layer = w.get("kCGWindowLayer", 0)
+            if layer != 0:
+                continue
+            owner = str(w.get("kCGWindowOwnerName", "") or "")
+            title = str(w.get("kCGWindowName", "") or "")
+            bounds = w.get("kCGWindowBounds") or {}
+            bw = float(bounds.get("Width", 0))
+            bh = float(bounds.get("Height", 0))
+            if bw < 60 or bh < 40:
+                continue
+            bx = float(bounds.get("X", 0))
+            by = float(bounds.get("Y", 0))
+            nx = int(round((bx / max(1.0, sw)) * 1000))
+            ny = int(round((by / max(1.0, sh)) * 1000))
+            nw = int(round((bw / max(1.0, sw)) * 1000))
+            nh = int(round((bh / max(1.0, sh)) * 1000))
+            label = f"{owner}: {title}" if title else owner
+            lines.append(f"- {label} [x={nx}, y={ny}, w={nw}, h={nh}]")
+            if len(lines) >= 15:
+                break
+        return "\n".join(lines) if lines else "No visible windows found."
 
     def move_mouse(self, x: float, y: float) -> str:
         px, py = norm_to_logical(x, y)
@@ -157,6 +209,7 @@ class MacController:
             None, Quartz.kCGEventMouseMoved, (px, py), Quartz.kCGMouseButtonLeft
         )
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        self._emit_cue(x, y, "", 0.8)
         return f"Moved cursor to ({x:.0f}, {y:.0f})."
 
     def click(self, x: float, y: float, button: str = "left", clicks: int = 1) -> str:
@@ -184,6 +237,7 @@ class MacController:
 
         move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (px, py), cg_btn)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
+        self._emit_cue(x, y, f"{btn} click" if clicks == 1 else f"{clicks}x click", 1.1)
         time.sleep(0.02)
 
         for count in range(1, clicks + 1):
@@ -417,7 +471,14 @@ class MacController:
         proc = subprocess.run(["open", "-a", name], capture_output=True, text=True, timeout=5)
         if proc.returncode != 0:
             return f"Failed to open {name!r}: {proc.stderr.strip()}"
-        return f"Opened application {name!r}."
+        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+        subprocess.run(
+            ["osascript", "-e", f'tell application "{escaped}" to activate'],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        return f"Opened application {name!r} and brought it to the front."
 
     def open_url(self, url: str, app: str | None = None) -> str:
         u = url.strip()

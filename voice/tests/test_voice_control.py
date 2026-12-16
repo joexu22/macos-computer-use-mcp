@@ -1,0 +1,161 @@
+"""Comprehensive unit and local integration tests for voice-control."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from google.genai import types
+
+from voice_control.actions import (
+    MacController,
+    SafetyController,
+    is_sensitive_shell_command,
+    is_sensitive_shortcut,
+)
+from voice_control.audio import AudioIO
+from voice_control.hotkeys import HotkeyManager
+from voice_control.live_agent import SYSTEM_INSTRUCTION, _short_tool_label
+from voice_control.overlay import NullOverlay, OverlayController
+from voice_control.screen import capture_screen, get_logical_screen_size, norm_to_logical
+from voice_control.tools import build_computer_use_tools, dispatch_tool_call
+
+
+def test_tool_schema_and_live_config() -> None:
+    tools = build_computer_use_tools()
+    names = {d.name for d in tools.function_declarations}
+    expected = {
+        "click",
+        "move_mouse",
+        "drag",
+        "scroll",
+        "type_text",
+        "type_and_submit",
+        "run_shell_command",
+        "run_in_terminal",
+        "press_key",
+        "open_app",
+        "open_url",
+        "get_active_app",
+        "list_windows",
+        "highlight",
+        "wait",
+    }
+    assert names == expected
+    cfg = types.LiveConnectConfig(
+        response_modalities=["AUDIO"],
+        system_instruction=SYSTEM_INSTRUCTION,
+        tools=[tools],
+    )
+    assert cfg.tools is not None
+
+
+def test_normalized_coordinate_mapping_and_clamping() -> None:
+    w, h = get_logical_screen_size()
+    assert w > 0 and h > 0
+    assert norm_to_logical(0, 0) == (0.0, 0.0)
+    assert norm_to_logical(500, 500) == (w / 2.0, h / 2.0)
+    assert norm_to_logical(1000, 1000) == (w, h)
+    # Clamping out-of-range values
+    assert norm_to_logical(-50, 1500) == (0.0, h)
+
+
+def test_screen_capture_jpeg() -> None:
+    frame = capture_screen(max_width=640, jpeg_quality=70)
+    assert frame.encoded_width <= 640
+    assert frame.encoded_height > 0
+    assert frame.jpeg_bytes[:2] == b"\xff\xd8"  # Valid JPEG SOI header
+
+
+def test_safety_guards_and_kill_switch() -> None:
+    assert is_sensitive_shortcut("q", ["cmd"]) is True
+    assert is_sensitive_shortcut("backspace", ["cmd", "shift"]) is True
+    assert is_sensitive_shortcut("c", ["cmd"]) is False
+
+    assert is_sensitive_shell_command("rm -rf /tmp/x") is True
+    assert is_sensitive_shell_command("sudo echo hi") is True
+    assert is_sensitive_shell_command("git push --force") is True
+    assert is_sensitive_shell_command("git status") is False
+
+    safety = SafetyController(dry_run=True)
+    ctrl = MacController(safety)
+    res = dispatch_tool_call(ctrl, "click", {"x": 500, "y": 500})
+    assert "[DRY RUN]" in res["result"]
+
+    safety.trigger_kill_switch()
+    res2 = dispatch_tool_call(ctrl, "type_text", {"text": "hello"})
+    assert "kill switch" in res2["result"].lower()
+
+    safety.reset_kill_switch()
+    res3 = dispatch_tool_call(ctrl, "open_url", {"url": "https://news.ycombinator.com", "app": "Safari"})
+    assert "[DRY RUN]" in res3["result"] and "Safari" in res3["result"]
+
+
+def test_safe_live_tools_and_visual_cue_callback() -> None:
+    cues: list[tuple[float, float, str, float]] = []
+    ctrl = MacController(
+        SafetyController(dry_run=False, confirm_sensitive=True),
+        on_visual_cue=lambda x, y, lbl, dur: cues.append((x, y, lbl, dur)),
+    )
+
+    shell_out = dispatch_tool_call(ctrl, "run_shell_command", {"command": "echo skydive_ok"})
+    assert "Exit 0:" in shell_out["result"] and "skydive_ok" in shell_out["result"]
+
+    win_out = dispatch_tool_call(ctrl, "list_windows", {})
+    assert "result" in win_out and len(win_out["result"]) > 0
+
+    hl_out = dispatch_tool_call(ctrl, "highlight", {"x": 400, "y": 300, "label": "Look here", "duration": 1.5})
+    assert "Highlighted" in hl_out["result"]
+    assert cues == [(400.0, 300.0, "Look here", 1.5)]
+
+
+def test_audio_preroll_and_output_clear() -> None:
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        audio = AudioIO(loop, chunk_ms=40, preroll_ms=200)
+        # Simulate 3 mic callbacks while NOT recording -> stored in pre-roll
+        dummy = b"\x01\x02" * 640
+        for _ in range(3):
+            audio._input_callback(dummy, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert audio.mic_queue.qsize() == 0
+
+        # Starting recording flushes the 3 pre-roll chunks into mic_queue
+        audio.set_recording(True)
+        await asyncio.sleep(0.02)
+        assert audio.mic_queue.qsize() == 3
+
+        audio.enqueue_output(b"\x00" * 1000)
+        assert audio.has_pending_output() is True
+        audio.clear_output()
+        assert audio.has_pending_output() is False
+
+    asyncio.run(_run())
+
+
+def test_hotkey_manager_lifecycle() -> None:
+    hk = HotkeyManager(
+        on_ptt_start=lambda: None,
+        on_ptt_end=lambda: None,
+        on_kill_switch=lambda: None,
+    )
+    hk.start()
+    time.sleep(0.08)
+    assert hk.ptt_active is False
+    hk.stop()
+
+
+def test_overlay_controller_and_labels() -> None:
+    ctrl = OverlayController()
+    ctrl.set_status("listening")
+    ctrl.show_cue(500, 500, "Target", 1.2)
+    ctrl.stop()
+    assert ctrl._stop_requested.is_set()
+
+    null = NullOverlay()
+    null.set_status("idle")
+    null.show_cue(100, 100, "x", 1.0)
+    null.stop()
+
+    assert _short_tool_label("run_shell_command", {"command": "git status"}) == "$ git status"
+    assert _short_tool_label("open_url", {"url": "https://example.com"}) == "open_url(https://example.com)"

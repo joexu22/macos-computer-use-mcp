@@ -1,4 +1,4 @@
-"""CLI entrypoint and macOS permission diagnostics for voice-control."""
+"""CLI entrypoint, macOS readiness diagnostics, and visual self-demo for voice-control."""
 
 from __future__ import annotations
 
@@ -8,12 +8,14 @@ import ctypes
 import ctypes.util
 from pathlib import Path
 import sys
+import time
 
 from dotenv import load_dotenv
 import sounddevice as sd
 
 from .config import DEFAULT_LIVE_MODEL, Settings
 from .live_agent import VoiceControlAgent
+from .overlay import NullOverlay, OverlayController, run_with_overlay
 from .screen import capture_screen, get_logical_screen_size
 
 
@@ -33,14 +35,12 @@ def run_permission_check(settings: Settings) -> int:
     print("🔍 voice-control macOS readiness check\n")
     ok_all = True
 
-    # 1. API Key
     if settings.api_key:
         print("  ✅ GEMINI_API_KEY: configured")
     else:
         print("  ❌ GEMINI_API_KEY: missing (set in .env or export GEMINI_API_KEY=...)")
         ok_all = False
 
-    # 2. Display / Quartz
     try:
         w, h = get_logical_screen_size()
         print(f"  ✅ Display (Quartz): {w:.0f} x {h:.0f} logical pts")
@@ -48,7 +48,6 @@ def run_permission_check(settings: Settings) -> int:
         print(f"  ❌ Display (Quartz): {exc}")
         ok_all = False
 
-    # 3. Screen Recording
     try:
         frame = capture_screen(max_width=640, jpeg_quality=60)
         print(
@@ -60,7 +59,6 @@ def run_permission_check(settings: Settings) -> int:
         print("     -> Grant permission in System Settings > Privacy & Security > Screen Recording")
         ok_all = False
 
-    # 4. Accessibility
     trusted = _check_accessibility_trusted()
     if trusted is True:
         print("  ✅ Accessibility: granted (mouse/keyboard & global hotkeys enabled)")
@@ -71,7 +69,6 @@ def run_permission_check(settings: Settings) -> int:
     else:
         print("  ⚠️  Accessibility: could not determine")
 
-    # 5. Audio devices
     try:
         in_dev = sd.query_devices(kind="input")
         out_dev = sd.query_devices(kind="output")
@@ -85,8 +82,28 @@ def run_permission_check(settings: Settings) -> int:
     return 0 if ok_all else 1
 
 
+def run_visual_demo() -> None:
+    """Walk through the floating HUD pill states and on-screen target ring (zero API cost)."""
+    print("✨ Running Skydive Lite visual HUD & highlight demo (4s)...")
+
+    def _demo_worker(overlay: OverlayController) -> None:
+        overlay.set_status("idle")
+        time.sleep(0.7)
+        overlay.set_status("listening")
+        time.sleep(0.8)
+        overlay.set_status("acting", "highlight(500, 500)")
+        overlay.show_cue(500, 500, "Skydive Lite Ready!", duration=1.8)
+        time.sleep(1.0)
+        overlay.set_status("speaking")
+        time.sleep(0.8)
+        overlay.set_status("idle")
+        time.sleep(0.4)
+
+    run_with_overlay(_demo_worker)
+    print("✅ Visual HUD demo completed cleanly.")
+
+
 def main() -> None:
-    # Load .env from current working directory and package parent directory if present
     load_dotenv()
     pkg_env = Path(__file__).resolve().parents[2] / ".env"
     if pkg_env.exists():
@@ -94,7 +111,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(
         prog="voice-control",
-        description="Skydive-inspired macOS voice + computer-use assistant powered by Gemini Live API.",
+        description="Cheap Skydive for macOS — voice + live-screen computer-use assistant powered by Gemini Live API.",
     )
     parser.add_argument(
         "--model",
@@ -115,12 +132,22 @@ def main() -> None:
     parser.add_argument(
         "--no-confirm",
         action="store_true",
-        help="Skip terminal confirmation prompts for sensitive shortcuts (not recommended)",
+        help="Skip terminal confirmation prompts for sensitive shortcuts/commands",
     )
     parser.add_argument(
         "--text-only",
         action="store_true",
         help="Type commands in the terminal instead of using microphone/speaker",
+    )
+    parser.add_argument(
+        "--no-overlay",
+        action="store_true",
+        help="Disable the floating macOS HUD pill & screen highlight overlay",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run a 4-second visual HUD & highlight overlay self-demo and exit",
     )
     parser.add_argument(
         "--check-permissions",
@@ -139,9 +166,22 @@ def main() -> None:
     if args.check_permissions:
         sys.exit(run_permission_check(settings))
 
-    agent = VoiceControlAgent(settings, text_only=args.text_only)
+    if args.demo:
+        run_visual_demo()
+        return
+
+    use_overlay = (not args.no_overlay) and (not args.text_only)
+
     try:
-        asyncio.run(agent.run())
+        if use_overlay:
+            def _worker(overlay: OverlayController) -> None:
+                agent = VoiceControlAgent(settings, text_only=False, overlay=overlay)
+                asyncio.run(agent.run())
+
+            run_with_overlay(_worker)
+        else:
+            agent = VoiceControlAgent(settings, text_only=args.text_only, overlay=NullOverlay())
+            asyncio.run(agent.run())
     except KeyboardInterrupt:
         print("\n👋 Stopped.")
     except Exception as exc:

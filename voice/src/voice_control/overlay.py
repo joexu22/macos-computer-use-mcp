@@ -1,0 +1,314 @@
+"""Native macOS click-through floating HUD & screen highlight overlay (PyObjC AppKit).
+
+Inspired by OpenAI Skydive and Clicky:
+- Non-activating, click-through transparent overlay across all Spaces
+- Excluded from screencapture (NSWindowSharingNone) so Gemini sees a clean screen
+- Top-center status pill + animated target rings & callout labels
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import queue
+import signal
+import threading
+import time
+from typing import Callable
+
+
+@dataclass
+class VisualCue:
+    x_norm: float
+    y_norm: float
+    label: str
+    created_at: float
+    duration: float
+
+
+class OverlayController:
+    """Thread-safe controller for updating the HUD status and on-screen cues."""
+
+    def __init__(self) -> None:
+        self._events: queue.Queue[tuple] = queue.Queue()
+        self._stop_requested = threading.Event()
+
+    def set_status(self, state: str, detail: str = "") -> None:
+        self._events.put(("status", state, detail))
+
+    def show_cue(self, x_norm: float, y_norm: float, label: str = "", duration: float = 1.5) -> None:
+        self._events.put(("cue", float(x_norm), float(y_norm), str(label), float(duration)))
+
+    def stop(self) -> None:
+        self._stop_requested.set()
+        self._events.put(("stop",))
+
+
+class NullOverlay(OverlayController):
+    """No-op overlay for headless / --no-overlay / test runs."""
+
+    def set_status(self, state: str, detail: str = "") -> None:
+        pass
+
+    def show_cue(self, x_norm: float, y_norm: float, label: str = "", duration: float = 1.5) -> None:
+        pass
+
+    def stop(self) -> None:
+        self._stop_requested.set()
+
+
+STATE_STYLES: dict[str, tuple[tuple[float, float, float], str]] = {
+    "idle": ((0.55, 0.62, 0.72), "Skydive Lite  ·  Hold ⌃⌥⌘"),
+    "listening": ((0.18, 0.85, 0.48), "Listening..."),
+    "acting": ((0.20, 0.78, 0.98), "Acting"),
+    "speaking": ((0.46, 0.56, 1.00), "Speaking..."),
+    "stopped": ((0.96, 0.30, 0.34), "Stopped (Esc×2)  ·  Hold ⌃⌥⌘"),
+    "reconnecting": ((0.98, 0.72, 0.22), "Reconnecting..."),
+}
+
+
+def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
+    """Run AppKit overlay on the main thread while executing worker_fn in a background thread."""
+    import AppKit
+    import Foundation
+    import objc
+
+    controller = OverlayController()
+    worker_exc: list[BaseException] = []
+
+    def _worker_wrapper() -> None:
+        try:
+            worker_fn(controller)
+        except BaseException as exc:
+            worker_exc.append(exc)
+        finally:
+            controller.stop()
+
+    class SkydiveOverlayView(AppKit.NSView):
+        def initWithFrame_(self, frame):
+            self = objc.super(SkydiveOverlayView, self).initWithFrame_(frame)
+            if self is None:
+                return None
+            self._state = "idle"
+            self._detail = ""
+            self._cues: list[VisualCue] = []
+            self._dirty = True
+            return self
+
+        def isOpaque(self):
+            return False
+
+        def applyEvents_(self, ctrl):
+            now = time.monotonic()
+            changed = False
+
+            while True:
+                try:
+                    ev = ctrl._events.get_nowait()
+                except queue.Empty:
+                    break
+                kind = ev[0]
+                if kind == "status":
+                    _, st, det = ev
+                    if st != self._state or det != self._detail:
+                        self._state = st
+                        self._detail = det
+                        changed = True
+                elif kind == "cue":
+                    _, x, y, label, dur = ev
+                    self._cues.append(VisualCue(x, y, label, now, max(0.3, dur)))
+                    changed = True
+                elif kind == "stop":
+                    AppKit.NSApp.stop_(None)
+                    wake_ev = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+                        AppKit.NSEventTypeApplicationDefined,
+                        Foundation.NSMakePoint(0, 0),
+                        0,
+                        0.0,
+                        0,
+                        None,
+                        0,
+                        0,
+                        0,
+                    )
+                    AppKit.NSApp.postEvent_atStart_(wake_ev, True)
+                    return
+
+            # Expire finished cues
+            before = len(self._cues)
+            self._cues = [c for c in self._cues if (now - c.created_at) < c.duration]
+            if len(self._cues) != before:
+                changed = True
+
+            # Animate continuously while listening, speaking, acting, or showing cues
+            animating = bool(self._cues) or self._state in ("listening", "speaking", "acting", "reconnecting")
+            if changed or animating or self._dirty:
+                self._dirty = False
+                self.setNeedsDisplay_(True)
+
+        def drawRect_(self, rect):
+            AppKit.NSColor.clearColor().set()
+            AppKit.NSRectFill(rect)
+
+            bounds = self.bounds()
+            sw = float(bounds.size.width)
+            sh = float(bounds.size.height)
+            now = time.monotonic()
+
+            self._draw_hud_pill(sw, sh, now)
+            for cue in self._cues:
+                self._draw_cue(cue, sw, sh, now)
+
+        def _draw_hud_pill(self, sw: float, sh: float, now: float) -> None:
+            rgb, base_text = STATE_STYLES.get(self._state, STATE_STYLES["idle"])
+            text = f"{base_text}  ·  {self._detail}" if self._detail else base_text
+            if len(text) > 58:
+                text = text[:55] + "..."
+
+            font = AppKit.NSFont.systemFontOfSize_weight_(13.0, AppKit.NSFontWeightMedium)
+            attrs = {
+                AppKit.NSFontAttributeName: font,
+                AppKit.NSForegroundColorAttributeName: AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.96, 0.98),
+            }
+            ns_text = Foundation.NSAttributedString.alloc().initWithString_attributes_(text, attrs)
+            text_size = ns_text.size()
+
+            pad_x = 16.0
+            dot_space = 18.0
+            pill_w = text_size.width + pad_x * 2 + dot_space
+            pill_h = 32.0
+            pill_x = (sw - pill_w) / 2.0
+            pill_y = sh - pill_h - 36.0  # Just below macOS menu bar
+
+            pill_rect = Foundation.NSMakeRect(pill_x, pill_y, pill_w, pill_h)
+            path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                pill_rect, pill_h / 2.0, pill_h / 2.0
+            )
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.07, 0.08, 0.11, 0.86).setFill()
+            path.fill()
+
+            pulse = 0.65 + 0.35 * math.sin(now * 6.0) if self._state in ("listening", "speaking", "acting") else 0.7
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(rgb[0], rgb[1], rgb[2], 0.55 * pulse).setStroke()
+            path.setLineWidth_(1.25)
+            path.stroke()
+
+            # Glowing status dot
+            dot_r = 4.5
+            dot_cx = pill_x + pad_x + dot_r
+            dot_cy = pill_y + pill_h / 2.0
+            dot_rect = Foundation.NSMakeRect(dot_cx - dot_r, dot_cy - dot_r, dot_r * 2, dot_r * 2)
+            dot_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(dot_rect)
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(rgb[0], rgb[1], rgb[2], pulse).setFill()
+            dot_path.fill()
+
+            text_x = dot_cx + dot_r + 9.0
+            text_y = pill_y + (pill_h - text_size.height) / 2.0
+            ns_text.drawAtPoint_(Foundation.NSMakePoint(text_x, text_y))
+
+        def _draw_cue(self, cue: VisualCue, sw: float, sh: float, now: float) -> None:
+            t = max(0.0, min(1.0, (now - cue.created_at) / cue.duration))
+            alpha = 1.0 - (t ** 2)
+
+            cx = (max(0.0, min(1000.0, cue.x_norm)) / 1000.0) * sw
+            # Flip Y from Quartz top-left origin to AppKit bottom-left origin
+            cy = sh - (max(0.0, min(1000.0, cue.y_norm)) / 1000.0) * sh
+
+            # Outer expanding ring
+            r_outer = 16.0 + 26.0 * t
+            outer_rect = Foundation.NSMakeRect(cx - r_outer, cy - r_outer, r_outer * 2, r_outer * 2)
+            outer_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(outer_rect)
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.85 * alpha).setStroke()
+            outer_path.setLineWidth_(2.5)
+            outer_path.stroke()
+
+            # Inner solid dot
+            r_inner = 5.0
+            inner_rect = Foundation.NSMakeRect(cx - r_inner, cy - r_inner, r_inner * 2, r_inner * 2)
+            inner_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(inner_rect)
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.95 * alpha).setFill()
+            inner_path.fill()
+
+            if cue.label:
+                font = AppKit.NSFont.systemFontOfSize_weight_(12.0, AppKit.NSFontWeightSemibold)
+                attrs = {
+                    AppKit.NSFontAttributeName: font,
+                    AppKit.NSForegroundColorAttributeName: AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.98, alpha),
+                }
+                ns_lbl = Foundation.NSAttributedString.alloc().initWithString_attributes_(cue.label, attrs)
+                sz = ns_lbl.size()
+                bx = min(sw - sz.width - 24.0, cx + 22.0)
+                by = max(12.0, min(sh - sz.height - 16.0, cy - sz.height / 2.0))
+                box = Foundation.NSMakeRect(bx - 8.0, by - 4.0, sz.width + 16.0, sz.height + 8.0)
+                bp = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 8.0, 8.0)
+                AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.07, 0.08, 0.11, 0.88 * alpha).setFill()
+                bp.fill()
+                AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.7 * alpha).setStroke()
+                bp.setLineWidth_(1.0)
+                bp.stroke()
+                ns_lbl.drawAtPoint_(Foundation.NSMakePoint(bx, by))
+
+    class OverlayTimerTarget(Foundation.NSObject):
+        def initWithView_controller_(self, view, ctrl):
+            self = objc.super(OverlayTimerTarget, self).init()
+            if self is None:
+                return None
+            self._view = view
+            self._ctrl = ctrl
+            return self
+
+        def tick_(self, timer):
+            self._view.applyEvents_(self._ctrl)
+
+    app = AppKit.NSApplication.sharedApplication()
+    app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+
+    screen = AppKit.NSScreen.mainScreen()
+    frame = screen.frame() if screen is not None else Foundation.NSMakeRect(0, 0, 1440, 900)
+
+    window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        frame,
+        AppKit.NSWindowStyleMaskBorderless,
+        AppKit.NSBackingStoreBuffered,
+        False,
+    )
+    window.setBackgroundColor_(AppKit.NSColor.clearColor())
+    window.setOpaque_(False)
+    window.setHasShadow_(False)
+    window.setIgnoresMouseEvents_(True)
+    window.setLevel_(AppKit.NSScreenSaverWindowLevel)
+    window.setCollectionBehavior_(
+        AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+        | AppKit.NSWindowCollectionBehaviorStationary
+        | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
+    )
+    # Exclude HUD from screencapture so Gemini sees an unobstructed screen
+    window.setSharingType_(AppKit.NSWindowSharingNone)
+
+    view = SkydiveOverlayView.alloc().initWithFrame_(frame)
+    window.setContentView_(view)
+    window.orderFrontRegardless()
+
+    target = OverlayTimerTarget.alloc().initWithView_controller_(view, controller)
+    timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+        1.0 / 30.0, target, "tick:", None, True
+    )
+
+    def _sigint_handler(signum, frame_obj) -> None:
+        controller.stop()
+
+    prev_sigint = signal.signal(signal.SIGINT, _sigint_handler)
+
+    worker = threading.Thread(target=_worker_wrapper, daemon=True, name="voice-agent")
+    worker.start()
+
+    try:
+        app.run()
+    finally:
+        timer.invalidate()
+        window.orderOut_(None)
+        signal.signal(signal.SIGINT, prev_sigint)
+        controller.stop()
+        worker.join(timeout=1.5)
+
+    if worker_exc and not isinstance(worker_exc[0], KeyboardInterrupt):
+        raise worker_exc[0]

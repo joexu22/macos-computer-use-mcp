@@ -1,49 +1,43 @@
-# voice-control (Skydive-lite for macOS)
+# voice-control — Cheap Skydive for macOS
 
-A lightweight, voice-activated macOS computer-use assistant powered by the **Gemini Live API** (`google-genai`), native **Quartz** input events, and **PortAudio** (`sounddevice`).
+A lightweight, voice-activated macOS desktop & terminal control assistant powered by the **Gemini Live API** (`gemini-4-live`), native **Quartz** input events, a **PyObjC AppKit** click-through floating HUD + screen highlight overlay, and **PortAudio** (`sounddevice`).
 
 ## Features
 
-- **Push-to-talk voice (`Control + Option + Command`)**: Hold to speak; streams 16 kHz PCM audio + live screen frames straight to Gemini Live and plays back 24 kHz spoken responses.
-- **Retina-safe computer use**: Click, double-click, right-click, drag, scroll, type Unicode text, press shortcuts, open apps, and open URLs using normalized `0..1000` screen coordinates.
-- **Safety & interruption**:
-  - **Double-tap `Esc`** anywhere to trigger the instant kill switch (cuts off audio & aborts actions).
-  - **Barge-in**: Holding `Control + Option + Command` immediately silences the assistant and starts a new turn.
-  - **Sensitive shortcut guard**: Prompts `[y/N]` before `Cmd+Q`, `Cmd+Backspace`, etc.
-  - **`--dry-run` mode**: Test voice + vision tool calls without touching your mouse or keyboard.
+- **Native floating HUD & screen highlight overlay**: Click-through top-center status pill (`Idle` / `Listening` / `Acting` / `Speaking` / `Stopped`) + glowing target rings & callout labels on clicks and `highlight(x, y, label)` — hidden from `screencapture` (`NSWindowSharingNone`) so Gemini always sees a clean screen.
+- **Push-to-talk voice (`Control + Option + Command`) with 320ms pre-roll**: Buffers the 320ms before you finish pressing the chord so first words are never clipped, streams 16 kHz PCM audio + live screenshots to Gemini Live, and plays back 24 kHz spoken responses.
+- **15 macOS desktop & terminal tools**: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `type_and_submit`, `press_key`, `open_app`, `open_url` (auto-targets frontmost browser or explicit `app`), `run_shell_command`, `run_in_terminal`, `get_active_app`, `list_windows`, `highlight`, `wait`.
+- **Auto-reconnect & safety**:
+  - Automatic session reconnect on network drops or server session timeouts.
+  - **Double-tap `Esc`** anywhere for instant kill switch (silences audio & aborts actions).
+  - **Barge-in**: holding `Control + Option + Command` immediately silences the assistant and starts a new turn.
+  - **Self-focus & destructive guards**: refuses to type into its own log window and prompts `[y/N]` before destructive shortcuts (`Cmd+Q`, `Cmd+Backspace`) or shell commands (`rm `, `sudo `, `git push --force`, etc.).
 
 ## Quick Setup
 
-1. **Set your Gemini API key**:
-   ```bash
-   cp .env.example .env
-   # Edit .env and set GEMINI_API_KEY=...
-   ```
-2. **Install dependencies**:
-   ```bash
-   uv sync
-   ```
-3. **Check macOS permissions**:
-   ```bash
-   uv run voice-control --check-permissions
-   ```
-   Grant your Terminal app access in **System Settings → Privacy & Security** for:
-   - **Accessibility** (required for global hotkeys + mouse/keyboard control)
-   - **Screen Recording** (required for live screen frames)
-   - **Microphone** (required for voice input)
+```bash
+cp .env.example .env      # add GEMINI_API_KEY
+uv sync
+uv run voice-control --check-permissions
+```
+
+Grant your Terminal app access in **System Settings → Privacy & Security** for **Accessibility**, **Screen Recording**, and **Microphone**.
 
 ## Usage
 
 ```bash
-# Safe dry-run first (logs actions without clicking/typing)
-uv run voice-control --dry-run
+# 4-second visual HUD & highlight self-demo (zero API cost)
+uv run voice-control --demo
 
-# Live voice + computer use
+# Live voice + floating HUD + computer use (default)
 uv run voice-control
 
-# Optional: text-only mode (no mic/speaker)
-uv run voice-control --text-only --dry-run
+# Safe dry-run (logs every tool call without clicking/typing)
+uv run voice-control --dry-run
 
-# Optional: override model
-uv run voice-control --model gemini-4-live
+# Headless CLI mode (disable floating HUD overlay)
+uv run voice-control --no-overlay
+
+# Run unit & local integration tests
+uv run pytest -v
 ```

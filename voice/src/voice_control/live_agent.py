@@ -1,4 +1,4 @@
-"""Gemini Live API real-time voice + screen + computer-use session."""
+"""Gemini Live API real-time voice + screen + computer-use session with auto-reconnect & HUD."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from .actions import MacController, SafetyController
 from .audio import AudioIO
 from .config import Settings
 from .hotkeys import HotkeyManager
+from .overlay import NullOverlay, OverlayController
 from .screen import capture_screen
 from .tools import build_computer_use_tools, dispatch_tool_call
 
 
-SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (inspired by Skydive).
+SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (Cheap Skydive for macOS).
 You receive live voice commands and live screenshots of the user's primary macOS display (with the cursor visible).
 Take action directly using your tools whenever the user asks you to do something — don't just describe how to do it.
 
@@ -28,8 +29,9 @@ Rules:
 2. Terminal & active-window control:
    - NEVER type into the `voice-control` log terminal window itself — it is running voice-control, not a shell prompt.
    - To run a shell command and report back the result (e.g., "run git status", "check what's in this folder"), prefer `run_shell_command` (or `run_in_terminal` if the user wants to see it run visibly in a Terminal window).
-   - To open apps, use `open_app`.
+   - To open apps or websites, use `open_app` and `open_url` (pass `app='Safari'` or `app='Google Chrome'` if the user names a browser).
    - To dictate or submit text into ANOTHER focused app/CLI (like Antigravity, VS Code, Chrome, Notes, or a separate shell window), use `type_and_submit` (click the target window first if it isn't focused).
+   - Use `list_windows` when you want exact positions of open windows, and `highlight(x, y, label)` when pointing something out visually on screen.
 3. Keep spoken responses concise (1-2 short sentences). Briefly confirm what you did or found.
 4. After each action, you will receive an updated screenshot — inspect it before deciding the next step.
 5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user for confirmation first.
@@ -37,20 +39,48 @@ Rules:
 """
 
 
-class VoiceControlAgent:
-    """Connects mic, speaker, screen frames, hotkeys, and macOS actions to Gemini Live."""
+def _short_tool_label(name: str, args: dict) -> str:
+    if name in ("open_app", "open_url"):
+        val = args.get("app_name") or args.get("url") or ""
+        return f"{name}({val})"
+    if name in ("run_shell_command", "run_in_terminal"):
+        return f"$ {args.get('command', '')}"
+    if name == "click":
+        return f"click({args.get('x')}, {args.get('y')})"
+    if name == "highlight":
+        return f"highlight({args.get('label') or ''})"
+    if name == "type_and_submit":
+        return f"type({args.get('text', '')[:24]})"
+    return name
 
-    def __init__(self, settings: Settings, *, text_only: bool = False) -> None:
+
+class VoiceControlAgent:
+    """Connects mic, speaker, screen frames, hotkeys, HUD overlay, and macOS actions to Gemini Live."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        text_only: bool = False,
+        overlay: OverlayController | None = None,
+    ) -> None:
         self.settings = settings
         self.text_only = text_only
+        self.overlay: OverlayController = overlay if overlay is not None else NullOverlay()
         self.safety = SafetyController(
             dry_run=settings.dry_run,
             confirm_sensitive=settings.confirm_sensitive,
         )
-        self.controller = MacController(self.safety)
+        self.controller = MacController(
+            self.safety,
+            on_visual_cue=self.overlay.show_cue,
+        )
         self._active_until = 0.0
         self._in_tool_call = False
         self._stop_event = asyncio.Event()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
 
     def _mark_active(self, seconds: float = 15.0) -> None:
         self._active_until = max(self._active_until, time.monotonic() + seconds)
@@ -71,7 +101,7 @@ class VoiceControlAgent:
     async def run(self) -> None:
         if not self.settings.api_key:
             raise RuntimeError(
-                "GEMINI_API_KEY is not set. Add it to voice-control/.env or export GEMINI_API_KEY."
+                "GEMINI_API_KEY is not set. Add it to voice/.env or export GEMINI_API_KEY."
             )
 
         loop = asyncio.get_running_loop()
@@ -103,6 +133,7 @@ class VoiceControlAgent:
         def on_ptt_start() -> None:
             self.safety.reset_kill_switch()
             self._mark_active(20.0)
+            self.overlay.set_status("listening")
             if audio is not None:
                 audio.clear_output()
                 audio.set_recording(True)
@@ -112,10 +143,12 @@ class VoiceControlAgent:
             if audio is not None:
                 audio.set_recording(False)
             self._mark_active(15.0)
+            self.overlay.set_status("acting", "thinking...")
             loop.call_soon_threadsafe(ptt_events.put_nowait, "end")
 
         def on_kill_switch() -> None:
             self.safety.trigger_kill_switch()
+            self.overlay.set_status("stopped")
             if audio is not None:
                 audio.set_recording(False)
                 audio.clear_output()
@@ -135,37 +168,84 @@ class VoiceControlAgent:
         print(f"🎙️  voice-control connected -> model={self.settings.model} | {mode_label}{dry_label}")
         print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
 
+        attempt = 0
         try:
-            async with client.aio.live.connect(model=self.settings.model, config=live_config) as session:
-                # Send initial screen context
-                await self._send_screen_frame(session)
+            while not self._stop_event.is_set() and not self.overlay._stop_requested.is_set():
+                try:
+                    async with client.aio.live.connect(
+                        model=self.settings.model, config=live_config
+                    ) as session:
+                        attempt = 0
+                        self.overlay.set_status("idle")
+                        await self._send_screen_frame(session)
 
-                tasks = [
-                    asyncio.create_task(self._receive_loop(session, audio), name="receive"),
-                    asyncio.create_task(self._screen_loop(session), name="screen"),
-                ]
-                if self.text_only:
-                    tasks.append(asyncio.create_task(self._text_input_loop(session), name="text_in"))
-                else:
-                    assert audio is not None
-                    tasks.append(
-                        asyncio.create_task(
-                            self._audio_send_loop(session, audio, ptt_events), name="audio_send"
+                        tasks = [
+                            asyncio.create_task(self._receive_loop(session, audio), name="receive"),
+                            asyncio.create_task(self._screen_loop(session), name="screen"),
+                            asyncio.create_task(self._watch_stop(), name="stop_watcher"),
+                        ]
+                        if self.text_only:
+                            tasks.append(
+                                asyncio.create_task(self._text_input_loop(session), name="text_in")
+                            )
+                        else:
+                            assert audio is not None
+                            tasks.append(
+                                asyncio.create_task(
+                                    self._audio_send_loop(session, audio, ptt_events),
+                                    name="audio_send",
+                                )
+                            )
+
+                        done, pending = await asyncio.wait(
+                            tasks, return_when=asyncio.FIRST_COMPLETED
                         )
-                    )
+                        for task in pending:
+                            task.cancel()
+                        await asyncio.gather(*pending, return_exceptions=True)
 
-                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                for task in done:
-                    exc = task.exception()
-                    if exc is not None and not isinstance(exc, asyncio.CancelledError):
-                        raise exc
+                        for task in done:
+                            exc = task.exception()
+                            if exc is not None and not isinstance(exc, asyncio.CancelledError):
+                                raise exc
+
+                        if self._stop_event.is_set() or self.overlay._stop_requested.is_set():
+                            break
+
+                        # Clean server-side session close (e.g. 10-min limit) -> reconnect seamlessly
+                        attempt += 1
+                        delay = min(8.0, 1.5 * attempt)
+                        self.overlay.set_status("reconnecting")
+                        print(f"\n🔄 Session ended; reconnecting in {delay:.1f}s...", flush=True)
+                        await asyncio.sleep(delay)
+
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    if self._stop_event.is_set() or self.overlay._stop_requested.is_set():
+                        break
+                    attempt += 1
+                    if attempt > 5:
+                        raise
+                    delay = min(10.0, 1.5 * attempt)
+                    self.overlay.set_status("reconnecting")
+                    print(
+                        f"\n⚠️  Live session error ({type(exc).__name__}: {exc}). "
+                        f"Reconnecting in {delay:.1f}s ({attempt}/5)...",
+                        flush=True,
+                    )
+                    await asyncio.sleep(delay)
         finally:
+            self.overlay.set_status("idle")
             if hotkeys is not None:
                 hotkeys.stop()
             if audio is not None:
                 audio.stop()
+
+    async def _watch_stop(self) -> None:
+        while not self._stop_event.is_set() and not self.overlay._stop_requested.is_set():
+            await asyncio.sleep(0.1)
+        self._stop_event.set()
 
     async def _screen_loop(self, session) -> None:
         interval = 1.0 / max(0.2, self.settings.fps)
@@ -188,7 +268,6 @@ class VoiceControlAgent:
                     print("\n🎤 Listening...", end="", flush=True)
                     await self._send_screen_frame(session)
                 elif ev == "end":
-                    # Drain any remaining buffered mic chunks
                     while not audio.mic_queue.empty():
                         chunk = audio.mic_queue.get_nowait()
                         await session.send_realtime_input(
@@ -219,6 +298,7 @@ class VoiceControlAgent:
                 return
             self.safety.reset_kill_switch()
             self._mark_active(20.0)
+            self.overlay.set_status("acting", "thinking...")
             await self._send_screen_frame(session)
             await session.send_realtime_input(text=prompt)
 
@@ -239,17 +319,24 @@ class VoiceControlAgent:
                                 print(part.text, end="", flush=True)
                             inline = getattr(part, "inline_data", None)
                             if inline and getattr(inline, "data", None) and audio is not None:
+                                self.overlay.set_status("speaking")
                                 audio.enqueue_output(inline.data)
+
+                    if getattr(server_content, "turn_complete", False):
+                        if not self.safety.interrupted:
+                            self.overlay.set_status("idle")
 
                 tool_call = getattr(response, "tool_call", None)
                 if tool_call and getattr(tool_call, "function_calls", None):
                     self._in_tool_call = True
                     self._mark_active(20.0)
+                    settle_s = 0.2
                     try:
                         responses: list[types.FunctionResponse] = []
                         for fc in tool_call.function_calls:
                             name = fc.name
                             args = dict(fc.args) if fc.args else {}
+                            self.overlay.set_status("acting", _short_tool_label(name, args))
                             print(f"\n⚙️  [tool] {name}({args})", flush=True)
                             result = await asyncio.to_thread(
                                 dispatch_tool_call, self.controller, name, args
@@ -258,10 +345,12 @@ class VoiceControlAgent:
                             responses.append(
                                 types.FunctionResponse(name=name, id=fc.id, response=result)
                             )
+                            if name in ("open_app", "open_url", "run_in_terminal"):
+                                settle_s = 0.6
 
                         # Send tool response FIRST before streaming a fresh post-action frame
                         await session.send_tool_response(function_responses=responses)
-                        await asyncio.sleep(0.2)
+                        await asyncio.sleep(settle_s)
                         await self._send_screen_frame(session)
                     finally:
                         self._in_tool_call = False

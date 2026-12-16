@@ -1,4 +1,4 @@
-"""Low-latency bidirectional PCM audio I/O via sounddevice (PortAudio)."""
+"""Low-latency bidirectional PCM audio I/O via sounddevice (PortAudio) with pre-roll buffer."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sounddevice as sd
 
 
 class AudioIO:
-    """Captures 16kHz int16 mic audio (gated by push-to-talk) and plays 24kHz int16 model audio."""
+    """Captures 16kHz int16 mic audio (with 320ms pre-roll) and plays 24kHz int16 model audio."""
 
     def __init__(
         self,
@@ -20,15 +20,19 @@ class AudioIO:
         input_rate: int = 16000,
         output_rate: int = 24000,
         chunk_ms: int = 40,
+        preroll_ms: int = 320,
     ) -> None:
         self._loop = loop
         self.input_rate = input_rate
         self.output_rate = output_rate
         self._in_frames = int(input_rate * chunk_ms / 1000)
         self._out_frames = int(output_rate * chunk_ms / 1000)
+        preroll_chunks = max(0, int(preroll_ms / max(1, chunk_ms)))
 
-        self.mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=200)
-        self._recording = threading.Event()
+        self.mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=250)
+        self._in_lock = threading.Lock()
+        self._recording = False
+        self._preroll: collections.deque[bytes] = collections.deque(maxlen=preroll_chunks)
 
         self._out_lock = threading.Lock()
         self._out_chunks: collections.deque[bytes] = collections.deque()
@@ -38,16 +42,26 @@ class AudioIO:
         self._out_stream: sd.RawOutputStream | None = None
 
     def set_recording(self, active: bool) -> None:
-        if active:
-            self._recording.set()
-        else:
-            self._recording.clear()
+        """Enable/disable recording; on enable, flush pre-roll chunks so first words aren't clipped."""
+        flushed: list[bytes] = []
+        with self._in_lock:
+            if active and not self._recording:
+                flushed = list(self._preroll)
+                self._preroll.clear()
+            self._recording = active
+
+        for chunk in flushed:
+            self._loop.call_soon_threadsafe(self._push_mic_chunk, chunk)
 
     def enqueue_output(self, pcm_bytes: bytes) -> None:
         if not pcm_bytes:
             return
         with self._out_lock:
             self._out_chunks.append(pcm_bytes)
+
+    def has_pending_output(self) -> bool:
+        with self._out_lock:
+            return bool(self._out_chunks or self._out_leftover)
 
     def clear_output(self) -> None:
         """Immediately silence queued assistant audio (for barge-in or kill switch)."""
@@ -86,9 +100,11 @@ class AudioIO:
             self._out_stream = None
 
     def _input_callback(self, indata, frames, time_info, status) -> None:
-        if not self._recording.is_set():
-            return
         chunk = bytes(indata)
+        with self._in_lock:
+            if not self._recording:
+                self._preroll.append(chunk)
+                return
         self._loop.call_soon_threadsafe(self._push_mic_chunk, chunk)
 
     def _push_mic_chunk(self, chunk: bytes) -> None:
