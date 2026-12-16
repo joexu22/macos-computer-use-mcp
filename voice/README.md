@@ -4,6 +4,7 @@ A lightweight, voice-activated macOS desktop & terminal control assistant powere
 
 ## Features
 
+- **Game feel**: 70 ms ease-out cursor glides, crisp crosshairs/click hitmarkers, expanding shockwaves, and a floating result toast in the HUD. Five quiet procedural 24 kHz cues mark listening, sending, action success/failure, and stop. Cues mix with speech without waiting behind it; `--mute-sfx` keeps spoken responses and silences cues.
 - **Native floating HUD & screen highlight overlay**: Click-through top-center status pill (`Idle` / `Listening` / `Acting` / `Speaking` / `Stopped`) + glowing target rings & callout labels on clicks and `highlight(x, y, label)` — hidden from `screencapture` (`NSWindowSharingNone`) so Gemini always sees a clean screen.
 - **Push-to-talk voice (`Control + Option + Command`) with 320ms pre-roll**: Buffers the 320ms before you finish pressing the chord so first words are never clipped, streams 16 kHz PCM audio + live screenshots to Gemini Live, and plays back 24 kHz spoken responses.
 - **15 macOS desktop & terminal tools**: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `type_and_submit`, `press_key`, `open_app`, `open_url` (auto-targets frontmost browser or explicit `app`), `run_shell_command`, `run_in_terminal`, `get_active_app`, `list_windows`, `highlight`, `wait`.
@@ -46,6 +47,9 @@ uv run voice-control --dry-run
 
 # Headless CLI mode (disable floating HUD overlay)
 uv run voice-control --no-overlay
+
+# Spoken responses without game sound effects
+uv run voice-control --mute-sfx
 
 # Run unit & local integration tests
 uv run pytest -v

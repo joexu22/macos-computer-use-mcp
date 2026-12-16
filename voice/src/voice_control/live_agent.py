@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from typing import Callable
 
 from google import genai
 from google.genai import types
@@ -15,10 +17,12 @@ from .hotkeys import HotkeyManager
 from .overlay import NullOverlay, OverlayController
 from .planner import PrecisionPlanner
 from .screen import capture_screen
+from .sfx import sfx_action_fail, sfx_action_hit, sfx_kill_switch, sfx_listen_send, sfx_listen_start
 from .tools import build_computer_use_tools, dispatch_tool_call
 
 
 SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (Cheap Skydive for macOS).
+Treat the Mac like a responsive game world: precise targets, immediate actions, and crisp feedback.
 You receive live voice commands and live screenshots of the user's primary macOS display.
 Take action directly using your tools whenever the user asks you to do something — and NEVER claim you completed an action unless the tool actually returned success.
 
@@ -32,7 +36,10 @@ Rules:
    - NEVER type into the `voice-control` log terminal window itself.
    - Use `run_shell_command` (background) or `run_in_terminal` (visible Terminal) for shell commands.
    - Use `open_app` for apps, `type_and_submit` for OTHER focused apps/CLIs, and `highlight(x, y, label)` to point something out on screen.
-3. Keep spoken responses concise and strictly truthful (1-2 short sentences).
+3. Use snappy 3–8 word spoken callouts, with no rambling or running commentary.
+   - Before acting: "Locked on, clicking #14" or "Switching to GitHub tab". After confirmed success: "Scrolled down".
+   - Chain obvious follow-up actions within the user's request without asking at every step; check tool results and fresh screen state before choosing the next target.
+   - Stop on failure, ambiguity, or interruption; give one brief, truthful callout. Never announce success before the tool result.
 4. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
 """
 
@@ -41,7 +48,7 @@ You have an experimental background executor — Brain 2 (`execute_task(goal)`) 
 
 CRITICAL HONESTY & DELEGATION RULES:
 1. NEVER claim you clicked, navigated, typed, or completed an action unless a tool actually returned verified success! If a tool failed or was refused, tell the user honestly.
-2. Call `execute_task(goal)` for complex multi-step UI workflows, form filling, or precision clicking, then report Brain 2's exact verified result in 1-2 short sentences.
+2. Call `execute_task(goal)` for complex multi-step UI workflows, form filling, or precision clicking, then report Brain 2's verified result in a crisp 3–8 word callout where possible. No rambling. Chain obvious authorized follow-ups; stop on failure, ambiguity, or interruption.
 3. Handle trivial 1-step requests directly (`highlight`, `open_app`, `open_url`, single `run_shell_command`, quick Q&A).
 4. NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`, and NEVER type into the `voice-control` log terminal window itself.
 5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
@@ -71,6 +78,30 @@ def _short_tool_label(name: str, args: dict) -> str:
     if name == "type_and_submit":
         return f"type({args.get('text', '')[:24]})"
     return name
+
+
+def _tool_outcome(name: str, result: dict) -> str:
+    """Interpret existing string tool results without changing the tool API."""
+    if "error" in result:
+        return "failed"
+    message = str(result.get("result", "")).strip()
+    if name in ("click_element", "type_into_element"):
+        message = re.sub(r"^Element #\d+ \(.*\): ", "", message, count=1)
+    if message.startswith("[DRY RUN]"):
+        return "preview"
+    if name == "run_shell_command" and message.startswith("Exit "):
+        return "success" if message.startswith("Exit 0:") else "failed"
+    if name == "execute_task":
+        return "success" if message.startswith("Verified done:") else "failed"
+    if not message or re.match(
+        r"^(Refused:|Failed\b|Could not\b|Unknown (key|modifier|tool):|"
+        r"User declined\b|Action aborted:|Aborted:|.* interrupted by kill switch\.|"
+        r"Element #\d+ not found\b|No (Safari|Chrome) tab matched:|"
+        r"(Command|Query|App name) cannot be empty\.|Command timed out\b|"
+        r"Accessibility inspection error:|No frontmost application)", message
+    ):
+        return "failed"
+    return "success"
 
 
 class VoiceControlAgent:
@@ -113,6 +144,20 @@ class VoiceControlAgent:
 
     def request_stop(self) -> None:
         self._stop_event.set()
+
+    def _play_sfx(self, audio: AudioIO | None, cue: Callable[[], bytes]) -> None:
+        if audio is not None and not self.text_only and not self.settings.mute_sfx:
+            audio.enqueue_output(cue(), sfx=True)
+
+    def _show_tool_result(self, name: str, result: dict, audio: AudioIO | None) -> None:
+        # An in-flight result must not overwrite the stopped HUD or power-down cue.
+        if self.safety.interrupted:
+            return
+        outcome = _tool_outcome(name, result)
+        detail = str(result.get("error", result.get("result", "No result")))
+        self.overlay.show_result(detail, outcome)
+        if outcome != "preview":
+            self._play_sfx(audio, sfx_action_hit if outcome == "success" else sfx_action_fail)
 
     def _mark_active(self, seconds: float = 15.0) -> None:
         self._active_until = max(self._active_until, time.monotonic() + seconds)
@@ -160,11 +205,15 @@ class VoiceControlAgent:
             self.safety.reset_kill_switch()
             self._mark_active(20.0)
             self.overlay.set_status("listening")
+            self._play_sfx(audio, sfx_listen_start)
             loop.call_soon_threadsafe(ptt_events.put_nowait, "start")
 
         def on_turn_end() -> None:
+            if self.safety.interrupted:
+                return
             self._mark_active(15.0)
             self.overlay.set_status("acting", "thinking...")
+            self._play_sfx(audio, sfx_listen_send)
             loop.call_soon_threadsafe(ptt_events.put_nowait, "end")
 
         if not self.text_only:
@@ -200,6 +249,7 @@ class VoiceControlAgent:
                 audio.set_recording(False)
                 audio.set_vad_enabled(False)
                 audio.clear_output()
+                self._play_sfx(audio, sfx_kill_switch)
             print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Press ⌃⌥⌘ to resume.", flush=True)
 
         hotkeys = HotkeyManager(
@@ -367,7 +417,7 @@ class VoiceControlAgent:
                 received_any = True
                 server_content = getattr(response, "server_content", None)
                 if server_content is not None:
-                    if getattr(server_content, "interrupted", False) and audio is not None:
+                    if getattr(server_content, "interrupted", False) and audio is not None and not self.safety.interrupted:
                         audio.clear_output()
 
                     model_turn = getattr(server_content, "model_turn", None)
@@ -376,7 +426,7 @@ class VoiceControlAgent:
                             if getattr(part, "text", None):
                                 print(part.text, end="", flush=True)
                             inline = getattr(part, "inline_data", None)
-                            if inline and getattr(inline, "data", None) and audio is not None:
+                            if inline and getattr(inline, "data", None) and audio is not None and not self.safety.interrupted:
                                 self.overlay.set_status("speaking")
                                 audio.enqueue_output(inline.data)
 
@@ -397,16 +447,21 @@ class VoiceControlAgent:
                         for fc in tool_call.function_calls:
                             name = fc.name
                             args = dict(fc.args) if fc.args else {}
-                            self.overlay.set_status("acting", _short_tool_label(name, args))
+                            if not self.safety.interrupted:
+                                self.overlay.set_status("acting", _short_tool_label(name, args))
                             print(f"\n⚙️  [tool] {name}({args})", flush=True)
-                            result = await asyncio.to_thread(
-                                dispatch_tool_call,
-                                self.controller,
-                                name,
-                                args,
-                                planner=self.planner,
-                            )
+                            if self.safety.interrupted:
+                                result = {"error": "Action aborted: kill switch is active."}
+                            else:
+                                result = await asyncio.to_thread(
+                                    dispatch_tool_call,
+                                    self.controller,
+                                    name,
+                                    args,
+                                    planner=self.planner,
+                                )
                             print(f"   -> {result}", flush=True)
+                            self._show_tool_result(name, result, audio)
                             responses.append(
                                 types.FunctionResponse(name=name, id=fc.id, response=result)
                             )

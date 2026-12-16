@@ -60,6 +60,8 @@ class AudioIO:
         self._out_chunks: collections.deque[bytes] = collections.deque()
         self._out_leftover = b""
         self._last_output_time = 0.0
+        self._sfx_pcm = b""
+        self._last_sfx_time = 0.0
 
         self._in_stream: sd.RawInputStream | None = None
         self._out_stream: sd.RawOutputStream | None = None
@@ -86,22 +88,31 @@ class AudioIO:
         for chunk in flushed:
             self._loop.call_soon_threadsafe(self._push_mic_chunk, chunk)
 
-    def enqueue_output(self, pcm_bytes: bytes) -> None:
+    def enqueue_output(self, pcm_bytes: bytes, *, sfx: bool = False) -> None:
+        """Queue speech, or mix a UI cue on the next callback without waiting for speech."""
         if not pcm_bytes:
             return
         with self._out_lock:
+            if sfx:
+                # Latest cue wins; a burst of actions must never build an audio backlog.
+                self._sfx_pcm = pcm_bytes
+                self._last_sfx_time = time.monotonic()
+                return
             self._out_chunks.append(pcm_bytes)
             self._last_output_time = time.monotonic()
 
     def has_pending_output(self) -> bool:
         with self._out_lock:
-            return bool(self._out_chunks or self._out_leftover)
+            return bool(self._out_chunks or self._out_leftover or self._sfx_pcm)
 
-    def _is_speaker_active(self) -> bool:
+    def _is_speaker_active(self, *, include_sfx: bool = True) -> bool:
         with self._out_lock:
             if self._out_chunks or self._out_leftover:
                 return True
-            return (time.monotonic() - self._last_output_time) < self._echo_tail_s
+            now = time.monotonic()
+            return (now - self._last_output_time) < self._echo_tail_s or (
+                include_sfx and (bool(self._sfx_pcm) or now - self._last_sfx_time < 0.06)
+            )
 
     def clear_output(self) -> None:
         """Immediately silence queued assistant audio (for barge-in or kill switch)."""
@@ -109,6 +120,8 @@ class AudioIO:
             self._out_chunks.clear()
             self._out_leftover = b""
             self._last_output_time = 0.0
+            self._sfx_pcm = b""
+            self._last_sfx_time = 0.0
 
     def start(self) -> None:
         self._in_stream = sd.RawInputStream(
@@ -155,10 +168,15 @@ class AudioIO:
                 # Echo gate: don't trigger hands-free VAD on assistant's own speaker output
                 if self._is_speaker_active():
                     self._preroll.clear()
-                    if self._vad_speaking:
+                    self._vad_onset_chunks = 0
+                    # Gate new VAD triggers on cues, but preserve mic samples in a
+                    # just-opened turn so the listening chime cannot clip words.
+                    if self._vad_speaking and self._is_speaker_active(include_sfx=False):
                         self._vad_speaking = False
                         self._vad_silence_chunks = 0
                         fire_end = True
+                    elif self._vad_speaking:
+                        to_send.append(chunk)
                 else:
                     samples = np.frombuffer(chunk, dtype=np.int16)
                     rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if samples.size else 0.0
@@ -227,8 +245,17 @@ class AudioIO:
 
             if buf:
                 self._last_output_time = time.monotonic()
+            effect = self._sfx_pcm[:needed]
+            self._sfx_pcm = self._sfx_pcm[needed:]
+            if effect:
+                self._last_sfx_time = time.monotonic()
 
         if len(buf) < needed:
             buf.extend(b"\x00" * (needed - len(buf)))
 
+        if effect:
+            speech = np.frombuffer(buf, dtype="<i2").astype(np.int32)
+            cue = np.frombuffer(effect, dtype="<i2")
+            speech[:len(cue)] += cue
+            buf = np.clip(speech, -32768, 32767).astype("<i2").tobytes()
         outdata[:] = np.frombuffer(buf, dtype=np.uint8)

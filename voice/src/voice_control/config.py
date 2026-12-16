@@ -30,6 +30,7 @@ class Settings:
     two_brain: bool = False
     vad_rms_threshold: float = 800.0
     vad_silence_ms: int = 900
+    mute_sfx: bool = False
 
     @classmethod
     def from_env(
@@ -43,6 +44,7 @@ class Settings:
         hands_free: bool = False,
         two_brain: bool = False,
         vad_rms_threshold: float = 800.0,
+        mute_sfx: bool = False,
     ) -> "Settings":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         resolved_model = model or os.getenv("GEMINI_LIVE_MODEL") or DEFAULT_LIVE_MODEL
@@ -59,4 +61,5 @@ class Settings:
             hands_free=hands_free,
             two_brain=two_brain,
             vad_rms_threshold=vad_rms_threshold,
+            mute_sfx=mute_sfx,
         )

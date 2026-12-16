@@ -201,15 +201,35 @@ class MacController:
                 break
         return "\n".join(lines) if lines else "No visible windows found."
 
+    def _glide_mouse(self, px: float, py: float, duration: float = 0.07) -> bool:
+        """Ease out from the live cursor at ~120 Hz; False means stopped before arrival."""
+        if self.safety.interrupted:
+            return False
+        origin = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        started = time.monotonic()
+        while True:
+            if self.safety.interrupted:
+                return False
+            t = min(1.0, (time.monotonic() - started) / duration) if duration > 0 else 1.0
+            eased = 1.0 - (1.0 - t) ** 3
+            point = (origin.x + (px - origin.x) * eased, origin.y + (py - origin.y) * eased)
+            event = Quartz.CGEventCreateMouseEvent(
+                None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft
+            )
+            if self.safety.interrupted:
+                return False
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+            if t >= 1.0:
+                return not self.safety.interrupted
+            time.sleep(min(1.0 / 120.0, max(0.0, duration - (time.monotonic() - started))))
+
     def move_mouse(self, x: float, y: float) -> str:
         px, py = norm_to_logical(x, y)
         ok, msg = self.safety.check_allowed(f"move_mouse({x:.0f}, {y:.0f}) -> ({px:.0f}, {py:.0f})")
         if not ok:
             return msg
-        ev = Quartz.CGEventCreateMouseEvent(
-            None, Quartz.kCGEventMouseMoved, (px, py), Quartz.kCGMouseButtonLeft
-        )
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        if not self._glide_mouse(px, py):
+            return "Move interrupted by kill switch."
         self._emit_cue(x, y, "", 0.8)
         return f"Moved cursor to ({x:.0f}, {y:.0f})."
 
@@ -236,10 +256,8 @@ class MacController:
                 Quartz.kCGMouseButtonLeft,
             )
 
-        move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (px, py), cg_btn)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
-        self._emit_cue(x, y, f"{btn} click" if clicks == 1 else f"{clicks}x click", 1.1)
-        time.sleep(0.02)
+        if not self._glide_mouse(px, py):
+            return "Click interrupted by kill switch."
 
         for count in range(1, clicks + 1):
             if self.safety.interrupted:
@@ -251,8 +269,12 @@ class MacController:
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
             time.sleep(0.025)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
-            time.sleep(0.04)
+            if count < clicks:
+                time.sleep(0.04)
 
+        if self.safety.interrupted:
+            return "Click interrupted by kill switch."
+        self._emit_cue(x, y, f"{btn} click" if clicks == 1 else f"{clicks}x click", 0.7)
         return f"Clicked {btn} ({clicks}x) at ({x:.0f}, {y:.0f})."
 
     def click_element(self, element_id: int, button: str = "left", clicks: int = 1) -> str:

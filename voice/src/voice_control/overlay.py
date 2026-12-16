@@ -39,6 +39,11 @@ class OverlayController:
     def show_cue(self, x_norm: float, y_norm: float, label: str = "", duration: float = 1.5) -> None:
         self._events.put(("cue", float(x_norm), float(y_norm), str(label), float(duration)))
 
+    def show_result(self, text: str, outcome: str = "success") -> None:
+        """Keep the latest result visible independently of transient speaking/idle status."""
+        clean = " ".join(str(text).split())
+        self._events.put(("result", clean[:55] + "..." if len(clean) > 58 else clean, outcome))
+
     def stop(self) -> None:
         self._stop_requested.set()
         self._events.put(("stop",))
@@ -51,6 +56,9 @@ class NullOverlay(OverlayController):
         pass
 
     def show_cue(self, x_norm: float, y_norm: float, label: str = "", duration: float = 1.5) -> None:
+        pass
+
+    def show_result(self, text: str, outcome: str = "success") -> None:
         pass
 
     def stop(self) -> None:
@@ -93,6 +101,9 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
             self._state = "idle"
             self._detail = ""
             self._cues: list[VisualCue] = []
+            self._result = ""
+            self._result_outcome = "success"
+            self._result_at = 0.0
             self._dirty = True
             return self
 
@@ -115,6 +126,14 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
                         self._state = st
                         self._detail = det
                         changed = True
+                    if st in ("stopped", "listening"):
+                        self._result = ""
+                        self._cues.clear()
+                        changed = True
+                elif kind == "result":
+                    _, self._result, self._result_outcome = ev
+                    self._result_at = now
+                    changed = True
                 elif kind == "cue":
                     _, x, y, label, dur = ev
                     self._cues.append(VisualCue(x, y, label, now, max(0.3, dur)))
@@ -140,9 +159,12 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
             self._cues = [c for c in self._cues if (now - c.created_at) < c.duration]
             if len(self._cues) != before:
                 changed = True
+            if self._result and now - self._result_at >= 2.4:
+                self._result = ""
+                changed = True
 
             # Animate continuously while listening, speaking, acting, or showing cues
-            animating = bool(self._cues) or self._state in ("listening", "speaking", "acting", "reconnecting")
+            animating = bool(self._cues) or bool(self._result) or self._state in ("listening", "speaking", "acting", "reconnecting")
             if changed or animating or self._dirty:
                 self._dirty = False
                 self.setNeedsDisplay_(True)
@@ -174,16 +196,36 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
             ns_text = Foundation.NSAttributedString.alloc().initWithString_attributes_(text, attrs)
             text_size = ns_text.size()
 
+            result_text = None
+            result_width = 0.0
+            if self._result:
+                result_rgb, prefix = {
+                    "success": ((0.35, 0.95, 0.70), "✓"),
+                    "failed": ((1.0, 0.57, 0.48), "!"),
+                    "preview": ((0.75, 0.79, 0.88), "Preview"),
+                }.get(self._result_outcome, ((0.75, 0.79, 0.88), "·"))
+                age = now - self._result_at
+                fade = min(1.0, max(0.0, (2.4 - age) / 0.25))
+                result_text = Foundation.NSAttributedString.alloc().initWithString_attributes_(
+                    f"{prefix}  {self._result}", {
+                        AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_weight_(12.0, AppKit.NSFontWeightMedium),
+                        AppKit.NSForegroundColorAttributeName: AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                            *result_rgb, fade
+                        ),
+                    }
+                )
+                result_width = result_text.size().width
+
             pad_x = 16.0
             dot_space = 18.0
-            pill_w = text_size.width + pad_x * 2 + dot_space
-            pill_h = 32.0
+            pill_w = max(text_size.width + dot_space, result_width) + pad_x * 2
+            pill_h = 56.0 if result_text is not None else 32.0
             pill_x = (sw - pill_w) / 2.0
             pill_y = sh - pill_h - 36.0  # Just below macOS menu bar
 
             pill_rect = Foundation.NSMakeRect(pill_x, pill_y, pill_w, pill_h)
             path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
-                pill_rect, pill_h / 2.0, pill_h / 2.0
+                pill_rect, 16.0, 16.0
             )
             AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.07, 0.08, 0.11, 0.86).setFill()
             path.fill()
@@ -196,15 +238,18 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
             # Glowing status dot
             dot_r = 4.5
             dot_cx = pill_x + pad_x + dot_r
-            dot_cy = pill_y + pill_h / 2.0
+            dot_cy = pill_y + pill_h - 16.0
             dot_rect = Foundation.NSMakeRect(dot_cx - dot_r, dot_cy - dot_r, dot_r * 2, dot_r * 2)
             dot_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(dot_rect)
             AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(rgb[0], rgb[1], rgb[2], pulse).setFill()
             dot_path.fill()
 
             text_x = dot_cx + dot_r + 9.0
-            text_y = pill_y + (pill_h - text_size.height) / 2.0
+            text_y = dot_cy - text_size.height / 2.0
             ns_text.drawAtPoint_(Foundation.NSMakePoint(text_x, text_y))
+            if result_text is not None:
+                rise = 4.0 * (1.0 - min(1.0, age / 0.16)) ** 3
+                result_text.drawAtPoint_(Foundation.NSMakePoint(pill_x + pad_x, pill_y + 8.0 - rise))
 
         def _draw_cue(self, cue: VisualCue, sw: float, sh: float, now: float) -> None:
             t = max(0.0, min(1.0, (now - cue.created_at) / cue.duration))
@@ -214,16 +259,33 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
             # Flip Y from Quartz top-left origin to AppKit bottom-left origin
             cy = sh - (max(0.0, min(1000.0, cue.y_norm)) / 1000.0) * sh
 
-            # Outer expanding ring
-            r_outer = 16.0 + 26.0 * t
+            # Fast ease-out shockwave, fading independently from the held reticle.
+            burst = min(1.0, (now - cue.created_at) / 0.42)
+            r_outer = 12.0 + 34.0 * (1.0 - (1.0 - burst) ** 3)
             outer_rect = Foundation.NSMakeRect(cx - r_outer, cy - r_outer, r_outer * 2, r_outer * 2)
             outer_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(outer_rect)
-            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.85 * alpha).setStroke()
-            outer_path.setLineWidth_(2.5)
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.8 * (1.0 - burst)).setStroke()
+            outer_path.setLineWidth_(1.5)
             outer_path.stroke()
 
-            # Inner solid dot
-            r_inner = 5.0
+            # Four separated crosshair arms settle inward; diagonal hitmarker on clicks.
+            snap = 4.0 * (1.0 - min(1.0, (now - cue.created_at) / 0.12)) ** 3
+            reticle = AppKit.NSBezierPath.bezierPath()
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                reticle.moveToPoint_(Foundation.NSMakePoint(cx + dx * (7 + snap), cy + dy * (7 + snap)))
+                reticle.lineToPoint_(Foundation.NSMakePoint(cx + dx * (15 + snap), cy + dy * (15 + snap)))
+            if cue.label.endswith("click"):
+                for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                    reticle.moveToPoint_(Foundation.NSMakePoint(cx + dx * 4, cy + dy * 4))
+                    reticle.lineToPoint_(Foundation.NSMakePoint(cx + dx * 8, cy + dy * 8))
+            AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.04, 0.85 * alpha).setStroke()
+            reticle.setLineWidth_(4.0)
+            reticle.stroke()
+            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.60, 0.95, 1.0, alpha).setStroke()
+            reticle.setLineWidth_(1.5)
+            reticle.stroke()
+
+            r_inner = 1.5
             inner_rect = Foundation.NSMakeRect(cx - r_inner, cy - r_inner, r_inner * 2, r_inner * 2)
             inner_path = AppKit.NSBezierPath.bezierPathWithOvalInRect_(inner_rect)
             AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.18, 0.84, 1.0, 0.95 * alpha).setFill()
@@ -235,10 +297,10 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
                     AppKit.NSFontAttributeName: font,
                     AppKit.NSForegroundColorAttributeName: AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.98, alpha),
                 }
-                ns_lbl = Foundation.NSAttributedString.alloc().initWithString_attributes_(cue.label, attrs)
+                ns_lbl = Foundation.NSAttributedString.alloc().initWithString_attributes_(cue.label[:58], attrs)
                 sz = ns_lbl.size()
-                bx = min(sw - sz.width - 24.0, cx + 22.0)
-                by = max(12.0, min(sh - sz.height - 16.0, cy - sz.height / 2.0))
+                bx = max(12.0, min(sw - sz.width - 24.0, cx + 22.0))
+                by = max(12.0, min(sh - sz.height - 16.0, cy - sz.height / 2.0 + 8.0 * t))
                 box = Foundation.NSMakeRect(bx - 8.0, by - 4.0, sz.width + 16.0, sz.height + 8.0)
                 bp = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(box, 8.0, 8.0)
                 AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(0.07, 0.08, 0.11, 0.88 * alpha).setFill()
@@ -291,7 +353,7 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
 
     target = OverlayTimerTarget.alloc().initWithView_controller_(view, controller)
     timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-        1.0 / 30.0, target, "tick:", None, True
+        1.0 / 60.0, target, "tick:", None, True
     )
 
     def _sigint_handler(signum, frame_obj) -> None:

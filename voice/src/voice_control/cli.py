@@ -93,6 +93,7 @@ def run_visual_demo() -> None:
         time.sleep(0.8)
         overlay.set_status("acting", "highlight(500, 500)")
         overlay.show_cue(500, 500, "Skydive Lite Ready!", duration=1.8)
+        overlay.show_result("Target locked · ready to play")
         time.sleep(1.0)
         overlay.set_status("speaking")
         time.sleep(0.8)
@@ -161,6 +162,11 @@ def main() -> None:
         help="Hands-free speech RMS threshold (default: 800.0; raise if room is noisy)",
     )
     parser.add_argument(
+        "--mute-sfx",
+        action="store_true",
+        help="Disable procedural listening, action, and stop sounds (keep spoken responses)",
+    )
+    parser.add_argument(
         "--no-overlay",
         action="store_true",
         help="Disable the floating macOS HUD pill & screen highlight overlay",
@@ -186,6 +192,7 @@ def main() -> None:
         hands_free=args.hands_free,
         two_brain=args.two_brain,
         vad_rms_threshold=args.vad_threshold,
+        mute_sfx=args.mute_sfx,
     )
 
     if args.check_permissions:
