@@ -7,12 +7,15 @@ from dataclasses import dataclass
 
 
 DEFAULT_LIVE_MODEL = "gemini-4-live"
+DEFAULT_PLANNER_MODEL = "gemini-4-neon"
 
 
 @dataclass
 class Settings:
     api_key: str = ""
     model: str = DEFAULT_LIVE_MODEL
+    planner_model: str = DEFAULT_PLANNER_MODEL
+    planner_max_steps: int = 8
     voice_name: str = "Aoede"
     fps: float = 1.0
     max_frame_width: int = 1280
@@ -32,6 +35,7 @@ class Settings:
         cls,
         *,
         model: str | None = None,
+        planner_model: str | None = None,
         fps: float | None = None,
         dry_run: bool = False,
         confirm_sensitive: bool = True,
@@ -40,9 +44,13 @@ class Settings:
     ) -> "Settings":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         resolved_model = model or os.getenv("GEMINI_LIVE_MODEL") or DEFAULT_LIVE_MODEL
+        resolved_planner = (
+            planner_model or os.getenv("GEMINI_PLANNER_MODEL") or DEFAULT_PLANNER_MODEL
+        )
         return cls(
             api_key=api_key,
             model=resolved_model,
+            planner_model=resolved_planner,
             fps=fps if fps is not None else 1.0,
             dry_run=dry_run,
             confirm_sensitive=confirm_sensitive,

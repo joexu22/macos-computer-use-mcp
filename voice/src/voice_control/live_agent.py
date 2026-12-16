@@ -13,32 +13,36 @@ from .audio import AudioIO
 from .config import Settings
 from .hotkeys import HotkeyManager
 from .overlay import NullOverlay, OverlayController
+from .planner import PrecisionPlanner
 from .screen import capture_screen
 from .tools import build_computer_use_tools, dispatch_tool_call
 
 
-SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (Cheap Skydive for macOS).
-You receive live voice commands and live screenshots of the user's primary macOS display (with the cursor visible).
-Take action directly using your tools whenever the user asks you to do something — don't just describe how to do it.
+SYSTEM_INSTRUCTION = """You are Brain 1: the fast, voice-first front-end for Cheap Skydive on macOS.
+You have a dedicated background executor — Brain 2 (`execute_task(goal)`) — that uses a high-precision vision+reasoning model, the macOS Accessibility UI tree, and before/after screen diff verification.
 
-Rules:
-1. Every screenshot has a cyan 0..1000 coordinate grid drawn on it (labeled 100..900 along the top and left edges) AND a pink crosshair showing the live cursor's exact (x, y) coordinates.
-   - Read those grid lines directly to aim clicks accurately!
-   - NEVER run `screencapture` or Python PIL pixel-sampling scripts via `run_shell_command` to guess coordinates — just read the grid on the screenshot you already have.
-2. Terminal & active-window control:
-   - NEVER type into the `voice-control` log terminal window itself — it is running voice-control, not a shell prompt.
-   - To run a shell command and report back the result (e.g., "run git status", "check what's in this folder"), prefer `run_shell_command` (or `run_in_terminal` if the user wants to see it run visibly in a Terminal window).
-   - To open apps or websites, use `open_app` and `open_url` (pass `app='Safari'` or `app='Google Chrome'` if the user names a browser).
-   - To dictate or submit text into ANOTHER focused app/CLI (like Antigravity, VS Code, Chrome, Notes, or a separate shell window), use `type_and_submit` (click the target window first if it isn't focused).
-   - Use `list_windows` when you want exact positions of open windows, and `highlight(x, y, label)` when pointing something out visually on screen.
-3. Keep spoken responses concise (1-2 short sentences). Briefly confirm what you did or found.
-4. After each action, you will receive an updated screenshot — inspect it before deciding the next step.
-5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user for confirmation first.
-6. If a tool returns that the kill switch is active or the user declined, stop immediately and acknowledge briefly.
+CRITICAL HONESTY & DELEGATION RULES:
+1. NEVER claim you clicked, navigated, typed, or completed an action unless a tool actually returned verified success! If a tool failed or was refused, tell the user honestly.
+2. ALWAYS call `execute_task(goal)` for:
+   - Any multi-step workflow (e.g. "open Safari, go to X, and click the top story")
+   - Any UI clicking, form filling, scrolling-to-find, or button interaction
+   - Any complex terminal or debugging task
+   When calling `execute_task`, pass a clear, complete `goal` string. Report Brain 2's exact verified result back to the user in 1-2 short sentences.
+3. Only handle trivial 1-step requests directly yourself:
+   - Quick visual Q&A about what's on screen
+   - `highlight(x, y, label)` to point something out
+   - Simple `open_app` / `open_url` / single `run_shell_command`
+   - NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`.
+   - NEVER type into the `voice-control` log terminal window itself.
+4. Keep spoken replies short, crisp, and strictly truthful (1-2 sentences).
+5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
 """
 
 
 def _short_tool_label(name: str, args: dict) -> str:
+    if name == "execute_task":
+        g = str(args.get("goal", ""))
+        return f"Brain2: {g[:28]}"
     if name in ("open_app", "open_url"):
         val = args.get("app_name") or args.get("url") or ""
         return f"{name}({val})"
@@ -73,6 +77,19 @@ class VoiceControlAgent:
         self.controller = MacController(
             self.safety,
             on_visual_cue=self.overlay.show_cue,
+        )
+        self.planner: PrecisionPlanner | None = (
+            PrecisionPlanner(
+                api_key=settings.api_key,
+                controller=self.controller,
+                model=settings.planner_model,
+                max_steps=settings.planner_max_steps,
+                on_progress=lambda step, total, detail: self.overlay.set_status(
+                    "acting", f"Brain2 [{step}/{total}] {detail}"
+                ),
+            )
+            if settings.api_key
+            else None
         )
         self._active_until = 0.0
         self._in_tool_call = False
@@ -184,7 +201,10 @@ class VoiceControlAgent:
         else:
             mode_label = "VOICE (hold Control+Option+Command to talk)"
         dry_label = " [DRY-RUN]" if self.settings.dry_run else ""
-        print(f"🎙️  voice-control connected -> model={self.settings.model} | {mode_label}{dry_label}")
+        print(
+            f"🎙️  voice-control connected -> Brain1={self.settings.model} | "
+            f"Brain2={self.settings.planner_model} | {mode_label}{dry_label}"
+        )
         print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
 
         attempt = 0
@@ -361,7 +381,11 @@ class VoiceControlAgent:
                             self.overlay.set_status("acting", _short_tool_label(name, args))
                             print(f"\n⚙️  [tool] {name}({args})", flush=True)
                             result = await asyncio.to_thread(
-                                dispatch_tool_call, self.controller, name, args
+                                dispatch_tool_call,
+                                self.controller,
+                                name,
+                                args,
+                                planner=self.planner,
                             )
                             print(f"   -> {result}", flush=True)
                             responses.append(

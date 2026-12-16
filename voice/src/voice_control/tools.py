@@ -6,12 +6,48 @@ from typing import Any
 
 from google.genai import types
 
+from .a11y import format_frontmost_ui
 from .actions import MacController
 
 
 def build_computer_use_tools() -> types.Tool:
     """Return Gemini function declarations for macOS computer control."""
     decls = [
+        types.FunctionDeclaration(
+            name="execute_task",
+            description=(
+                "Delegate any multi-step, visual clicking, UI navigation, form-filling, or complex "
+                "desktop/terminal task to Brain 2 (engineering-precision verified executor with "
+                "Accessibility UI tree + before/after visual verification). ALWAYS prefer this for "
+                "real UI interactions instead of guessing clicks yourself."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "goal": types.Schema(
+                        type=types.Type.STRING,
+                        description="Clear, specific description of the exact outcome to achieve on screen",
+                    ),
+                },
+                required=["goal"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="get_ui_elements",
+            description=(
+                "Inspect the frontmost macOS window's Accessibility UI tree to get exact normalized "
+                "(x, y) coordinates of clickable buttons, links, and text fields."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional substring filter (e.g. 'Submit', 'Search')",
+                    ),
+                },
+            ),
+        ),
         types.FunctionDeclaration(
             name="click",
             description=(
@@ -241,11 +277,24 @@ def build_computer_use_tools() -> types.Tool:
     return types.Tool(function_declarations=decls)
 
 
-def dispatch_tool_call(controller: MacController, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
-    """Execute a declared tool call on the MacController and return a JSON-serializable dict."""
+def dispatch_tool_call(
+    controller: MacController,
+    name: str,
+    args: dict[str, Any] | None,
+    *,
+    planner: Any | None = None,
+) -> dict[str, Any]:
+    """Execute a declared tool call on the MacController (or Brain 2 planner) and return a JSON-serializable dict."""
     a = args or {}
     try:
-        if name == "click":
+        if name == "execute_task":
+            if planner is None:
+                res = "Brain 2 planner is not configured."
+            else:
+                res = planner.execute_task(goal=str(a["goal"]))
+        elif name == "get_ui_elements":
+            res = format_frontmost_ui(query=str(a.get("query", "")))
+        elif name == "click":
             res = controller.click(
                 x=float(a["x"]),
                 y=float(a["y"]),

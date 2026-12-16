@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.4.0",
     "pynput>=1.7.7",
+    "pyobjc-framework-ApplicationServices>=10.3",
     "pyobjc-framework-Cocoa>=10.3",
     "pyobjc-framework-Quartz>=10.3",
     "python-dotenv>=1.0.1",

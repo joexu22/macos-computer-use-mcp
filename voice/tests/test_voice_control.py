@@ -25,6 +25,8 @@ def test_tool_schema_and_live_config() -> None:
     tools = build_computer_use_tools()
     names = {d.name for d in tools.function_declarations}
     expected = {
+        "execute_task",
+        "get_ui_elements",
         "click",
         "move_mouse",
         "drag",
@@ -213,3 +215,18 @@ def test_hands_free_vad_and_echo_gate() -> None:
         assert events == ["start", "end"]
 
     asyncio.run(_run())
+
+
+def test_a11y_inspector_and_planner_helpers() -> None:
+    from voice_control.a11y import format_frontmost_ui
+    from voice_control.planner import compute_frame_diff_pct, parse_planner_json
+
+    ui_summary = format_frontmost_ui()
+    assert isinstance(ui_summary, str) and len(ui_summary) > 0
+
+    f1 = capture_screen(max_width=320, jpeg_quality=60, annotate_grid=False)
+    diff_same = compute_frame_diff_pct(f1.jpeg_bytes, f1.jpeg_bytes)
+    assert diff_same == 0.0
+
+    parsed = parse_planner_json('```json\n{"status": "done", "summary": "ok"}\n```')
+    assert parsed["status"] == "done" and parsed["summary"] == "ok"

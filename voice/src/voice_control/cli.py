@@ -13,7 +13,7 @@ import time
 from dotenv import load_dotenv
 import sounddevice as sd
 
-from .config import DEFAULT_LIVE_MODEL, Settings
+from .config import DEFAULT_LIVE_MODEL, DEFAULT_PLANNER_MODEL, Settings
 from .live_agent import VoiceControlAgent
 from .overlay import NullOverlay, OverlayController, run_with_overlay
 from .screen import capture_screen, get_logical_screen_size
@@ -116,7 +116,12 @@ def main() -> None:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Gemini Live model ID (default: env GEMINI_LIVE_MODEL or {DEFAULT_LIVE_MODEL})",
+        help=f"Brain 1 Gemini Live model ID (default: env GEMINI_LIVE_MODEL or {DEFAULT_LIVE_MODEL})",
+    )
+    parser.add_argument(
+        "--planner-model",
+        default=None,
+        help=f"Brain 2 precision planner model ID (default: env GEMINI_PLANNER_MODEL or {DEFAULT_PLANNER_MODEL})",
     )
     parser.add_argument(
         "--fps",
@@ -169,6 +174,7 @@ def main() -> None:
 
     settings = Settings.from_env(
         model=args.model,
+        planner_model=args.planner_model,
         fps=args.fps,
         dry_run=args.dry_run,
         confirm_sensitive=not args.no_confirm,
