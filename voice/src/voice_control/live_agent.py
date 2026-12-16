@@ -1,0 +1,262 @@
+"""Gemini Live API real-time voice + screen + computer-use session."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from google import genai
+from google.genai import types
+
+from .actions import MacController, SafetyController
+from .audio import AudioIO
+from .config import Settings
+from .hotkeys import HotkeyManager
+from .screen import capture_screen
+from .tools import build_computer_use_tools, dispatch_tool_call
+
+
+SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (inspired by Skydive).
+You receive live voice commands and live screenshots of the user's primary macOS display (with the cursor visible).
+Take action directly using your tools whenever the user asks you to do something — don't just describe how to do it.
+
+Rules:
+1. All screen coordinates (x, y) are normalized from 0 to 1000:
+   - (0, 0) is the top-left corner of the screen
+   - (1000, 1000) is the bottom-right corner
+   - (500, 500) is the exact center
+2. Terminal & active-window control:
+   - NEVER type into the `voice-control` log terminal window itself — it is running voice-control, not a shell prompt.
+   - To run a shell command and report back the result (e.g., "run git status", "check what's in this folder"), prefer `run_shell_command` (or `run_in_terminal` if the user wants to see it run visibly in a Terminal window).
+   - To open apps, use `open_app`.
+   - To dictate or submit text into ANOTHER focused app/CLI (like Antigravity, VS Code, Chrome, Notes, or a separate shell window), use `type_and_submit` (click the target window first if it isn't focused).
+3. Keep spoken responses concise (1-2 short sentences). Briefly confirm what you did or found.
+4. After each action, you will receive an updated screenshot — inspect it before deciding the next step.
+5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user for confirmation first.
+6. If a tool returns that the kill switch is active or the user declined, stop immediately and acknowledge briefly.
+"""
+
+
+class VoiceControlAgent:
+    """Connects mic, speaker, screen frames, hotkeys, and macOS actions to Gemini Live."""
+
+    def __init__(self, settings: Settings, *, text_only: bool = False) -> None:
+        self.settings = settings
+        self.text_only = text_only
+        self.safety = SafetyController(
+            dry_run=settings.dry_run,
+            confirm_sensitive=settings.confirm_sensitive,
+        )
+        self.controller = MacController(self.safety)
+        self._active_until = 0.0
+        self._stop_event = asyncio.Event()
+
+    def _mark_active(self, seconds: float = 15.0) -> None:
+        self._active_until = max(self._active_until, time.monotonic() + seconds)
+
+    async def _send_screen_frame(self, session) -> None:
+        try:
+            frame = await asyncio.to_thread(
+                capture_screen,
+                self.settings.max_frame_width,
+                self.settings.jpeg_quality,
+            )
+            await session.send_realtime_input(
+                video=types.Blob(data=frame.jpeg_bytes, mime_type="image/jpeg")
+            )
+        except Exception as exc:
+            print(f"[screen] capture error: {exc}", flush=True)
+
+    async def run(self) -> None:
+        if not self.settings.api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY is not set. Add it to voice-control/.env or export GEMINI_API_KEY."
+            )
+
+        loop = asyncio.get_running_loop()
+        client = genai.Client(
+            api_key=self.settings.api_key,
+            http_options={"api_version": "v1beta"},
+        )
+
+        modalities = ["TEXT"] if self.text_only else ["AUDIO"]
+        live_config = types.LiveConnectConfig(
+            response_modalities=modalities,
+            system_instruction=SYSTEM_INSTRUCTION,
+            tools=[build_computer_use_tools()],
+        )
+
+        audio: AudioIO | None = None
+        hotkeys: HotkeyManager | None = None
+        ptt_events: asyncio.Queue[str] = asyncio.Queue()
+
+        if not self.text_only:
+            audio = AudioIO(
+                loop,
+                input_rate=self.settings.input_sample_rate,
+                output_rate=self.settings.output_sample_rate,
+                chunk_ms=self.settings.audio_chunk_ms,
+            )
+            audio.start()
+
+        def on_ptt_start() -> None:
+            self.safety.reset_kill_switch()
+            self._mark_active(20.0)
+            if audio is not None:
+                audio.clear_output()
+                audio.set_recording(True)
+            loop.call_soon_threadsafe(ptt_events.put_nowait, "start")
+
+        def on_ptt_end() -> None:
+            if audio is not None:
+                audio.set_recording(False)
+            self._mark_active(15.0)
+            loop.call_soon_threadsafe(ptt_events.put_nowait, "end")
+
+        def on_kill_switch() -> None:
+            self.safety.trigger_kill_switch()
+            if audio is not None:
+                audio.set_recording(False)
+                audio.clear_output()
+            print("\n🛑 KILL SWITCH ACTIVATED (double-Esc). Actions paused until next turn.", flush=True)
+
+        hotkeys = HotkeyManager(
+            on_ptt_start=on_ptt_start,
+            on_ptt_end=on_ptt_end,
+            on_kill_switch=on_kill_switch,
+            double_esc_window_s=self.settings.double_esc_window_s,
+        )
+        hotkeys.start()
+
+        print("\033]0;voice-control (background)\007", end="", flush=True)
+        mode_label = "TEXT-ONLY" if self.text_only else "VOICE (hold Control+Option+Command to talk)"
+        dry_label = " [DRY-RUN]" if self.settings.dry_run else ""
+        print(f"🎙️  voice-control connected -> model={self.settings.model} | {mode_label}{dry_label}")
+        print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
+
+        try:
+            async with client.aio.live.connect(model=self.settings.model, config=live_config) as session:
+                # Send initial screen context
+                await self._send_screen_frame(session)
+
+                tasks = [
+                    asyncio.create_task(self._receive_loop(session, audio), name="receive"),
+                    asyncio.create_task(self._screen_loop(session), name="screen"),
+                ]
+                if self.text_only:
+                    tasks.append(asyncio.create_task(self._text_input_loop(session), name="text_in"))
+                else:
+                    assert audio is not None
+                    tasks.append(
+                        asyncio.create_task(
+                            self._audio_send_loop(session, audio, ptt_events), name="audio_send"
+                        )
+                    )
+
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                for task in done:
+                    exc = task.exception()
+                    if exc is not None and not isinstance(exc, asyncio.CancelledError):
+                        raise exc
+        finally:
+            if hotkeys is not None:
+                hotkeys.stop()
+            if audio is not None:
+                audio.stop()
+
+    async def _screen_loop(self, session) -> None:
+        interval = 1.0 / max(0.2, self.settings.fps)
+        while not self._stop_event.is_set():
+            await asyncio.sleep(interval)
+            if time.monotonic() <= self._active_until and not self.safety.interrupted:
+                await self._send_screen_frame(session)
+
+    async def _audio_send_loop(
+        self, session, audio: AudioIO, ptt_events: asyncio.Queue[str]
+    ) -> None:
+        async def handle_ptt() -> None:
+            while not self._stop_event.is_set():
+                ev = await ptt_events.get()
+                if ev == "start":
+                    print("\n🎤 Listening...", end="", flush=True)
+                    await self._send_screen_frame(session)
+                elif ev == "end":
+                    # Drain any remaining buffered mic chunks
+                    while not audio.mic_queue.empty():
+                        chunk = audio.mic_queue.get_nowait()
+                        await session.send_realtime_input(
+                            audio=types.Blob(
+                                data=chunk,
+                                mime_type=f"audio/pcm;rate={self.settings.input_sample_rate}",
+                            )
+                        )
+                    await session.send_realtime_input(audio_stream_end=True)
+                    print(" sent.", flush=True)
+
+        async def stream_mic() -> None:
+            mime = f"audio/pcm;rate={self.settings.input_sample_rate}"
+            while not self._stop_event.is_set():
+                chunk = await audio.mic_queue.get()
+                await session.send_realtime_input(audio=types.Blob(data=chunk, mime_type=mime))
+
+        await asyncio.gather(handle_ptt(), stream_mic())
+
+    async def _text_input_loop(self, session) -> None:
+        while not self._stop_event.is_set():
+            prompt = await asyncio.to_thread(input, "\nYou> ")
+            prompt = prompt.strip()
+            if not prompt:
+                continue
+            if prompt.lower() in ("quit", "exit"):
+                self._stop_event.set()
+                return
+            self.safety.reset_kill_switch()
+            self._mark_active(20.0)
+            await self._send_screen_frame(session)
+            await session.send_realtime_input(text=prompt)
+
+    async def _receive_loop(self, session, audio: AudioIO | None) -> None:
+        while not self._stop_event.is_set():
+            received_any = False
+            async for response in session.receive():
+                received_any = True
+                server_content = getattr(response, "server_content", None)
+                if server_content is not None:
+                    if getattr(server_content, "interrupted", False) and audio is not None:
+                        audio.clear_output()
+
+                    model_turn = getattr(server_content, "model_turn", None)
+                    if model_turn and getattr(model_turn, "parts", None):
+                        for part in model_turn.parts:
+                            if getattr(part, "text", None):
+                                print(part.text, end="", flush=True)
+                            inline = getattr(part, "inline_data", None)
+                            if inline and getattr(inline, "data", None) and audio is not None:
+                                audio.enqueue_output(inline.data)
+
+                tool_call = getattr(response, "tool_call", None)
+                if tool_call and getattr(tool_call, "function_calls", None):
+                    self._mark_active(20.0)
+                    responses: list[types.FunctionResponse] = []
+                    for fc in tool_call.function_calls:
+                        name = fc.name
+                        args = dict(fc.args) if fc.args else {}
+                        print(f"\n⚙️  [tool] {name}({args})", flush=True)
+                        result = await asyncio.to_thread(
+                            dispatch_tool_call, self.controller, name, args
+                        )
+                        print(f"   -> {result}", flush=True)
+                        responses.append(
+                            types.FunctionResponse(name=name, id=fc.id, response=result)
+                        )
+
+                    # Send fresh screen frame right after tool execution so Gemini sees the effect
+                    await asyncio.sleep(0.15)
+                    await self._send_screen_frame(session)
+                    await session.send_tool_response(function_responses=responses)
+
+            if not received_any:
+                print("\n🔌 Live session closed by server.", flush=True)
+                break

@@ -1,0 +1,268 @@
+"""Gemini Live API tool declarations and action dispatcher."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from google.genai import types
+
+from .actions import MacController
+
+
+def build_computer_use_tools() -> types.Tool:
+    """Return Gemini function declarations for macOS computer control."""
+    decls = [
+        types.FunctionDeclaration(
+            name="click",
+            description=(
+                "Click on the macOS screen using normalized coordinates (0..1000). "
+                "(0,0) is top-left and (1000,1000) is bottom-right."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "x": types.Schema(type=types.Type.NUMBER, description="Normalized X coordinate (0..1000)"),
+                    "y": types.Schema(type=types.Type.NUMBER, description="Normalized Y coordinate (0..1000)"),
+                    "button": types.Schema(
+                        type=types.Type.STRING,
+                        description="Mouse button: 'left' or 'right' (default 'left')",
+                    ),
+                    "clicks": types.Schema(
+                        type=types.Type.INTEGER,
+                        description="Number of clicks: 1 for single, 2 for double, 3 for triple",
+                    ),
+                },
+                required=["x", "y"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="move_mouse",
+            description="Move the mouse cursor to normalized coordinates (0..1000) without clicking.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "x": types.Schema(type=types.Type.NUMBER, description="Normalized X coordinate (0..1000)"),
+                    "y": types.Schema(type=types.Type.NUMBER, description="Normalized Y coordinate (0..1000)"),
+                },
+                required=["x", "y"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="drag",
+            description="Click and drag from (x1, y1) to (x2, y2) in normalized 0..1000 coordinates.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "x1": types.Schema(type=types.Type.NUMBER, description="Start X (0..1000)"),
+                    "y1": types.Schema(type=types.Type.NUMBER, description="Start Y (0..1000)"),
+                    "x2": types.Schema(type=types.Type.NUMBER, description="End X (0..1000)"),
+                    "y2": types.Schema(type=types.Type.NUMBER, description="End Y (0..1000)"),
+                },
+                required=["x1", "y1", "x2", "y2"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="scroll",
+            description="Scroll vertically (dy) or horizontally (dx). Positive dy scrolls up, negative dy scrolls down.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "dy": types.Schema(type=types.Type.INTEGER, description="Vertical scroll lines (negative = down, positive = up)"),
+                    "dx": types.Schema(type=types.Type.INTEGER, description="Horizontal scroll lines (default 0)"),
+                    "x": types.Schema(type=types.Type.NUMBER, description="Optional normalized X to hover before scrolling"),
+                    "y": types.Schema(type=types.Type.NUMBER, description="Optional normalized Y to hover before scrolling"),
+                },
+                required=["dy"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="type_text",
+            description="Type Unicode text at the current cursor focus without pressing Return.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "text": types.Schema(type=types.Type.STRING, description="Exact text to type"),
+                },
+                required=["text"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="type_and_submit",
+            description=(
+                "Type a command, prompt, or message directly into the currently focused terminal, "
+                "chat box, or app and press Return to execute/submit it."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "text": types.Schema(
+                        type=types.Type.STRING,
+                        description="Exact command, prompt, or message to type into the focused window",
+                    ),
+                    "press_enter": types.Schema(
+                        type=types.Type.BOOLEAN,
+                        description="Whether to press Return after typing (default true)",
+                    ),
+                },
+                required=["text"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="run_shell_command",
+            description=(
+                "Execute a macOS zsh command directly in the background and return its stdout/stderr "
+                "so you can read or summarize the result for the user."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "command": types.Schema(
+                        type=types.Type.STRING,
+                        description="Shell command to execute (e.g. 'git status', 'ls -la', 'pwd')",
+                    ),
+                    "cwd": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional working directory path",
+                    ),
+                },
+                required=["command"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="run_in_terminal",
+            description=(
+                "Run a shell command visibly in a real interactive macOS Terminal window so the user "
+                "can see it run and interact with it."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "command": types.Schema(
+                        type=types.Type.STRING,
+                        description="Shell command to execute visibly in Terminal.app",
+                    ),
+                },
+                required=["command"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="press_key",
+            description=(
+                "Press a key or keyboard shortcut (e.g., key='c', modifiers=['cmd'] for Copy, "
+                "or key='space', modifiers=['cmd'] for Spotlight, or key='return')."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "key": types.Schema(
+                        type=types.Type.STRING,
+                        description="Key name: a-z, 0-9, return, tab, space, escape, backspace, up, down, left, right, f1-f12",
+                    ),
+                    "modifiers": types.Schema(
+                        type=types.Type.ARRAY,
+                        items=types.Schema(type=types.Type.STRING),
+                        description="Optional modifiers: cmd, shift, alt/option, ctrl",
+                    ),
+                },
+                required=["key"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="open_app",
+            description="Launch or focus a macOS application by name (e.g., 'Safari', 'Antigravity', 'Notes', 'Terminal').",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "app_name": types.Schema(type=types.Type.STRING, description="macOS application name"),
+                },
+                required=["app_name"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="open_url",
+            description="Open an http:// or https:// URL in the default browser.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "url": types.Schema(type=types.Type.STRING, description="HTTP/HTTPS URL to open"),
+                },
+                required=["url"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="get_active_app",
+            description="Return the name of the currently focused macOS application.",
+            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="wait",
+            description="Pause briefly (0.1 to 5.0 seconds) while an app or page finishes loading.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "seconds": types.Schema(type=types.Type.NUMBER, description="Seconds to wait (max 5.0)"),
+                },
+                required=["seconds"],
+            ),
+        ),
+    ]
+    return types.Tool(function_declarations=decls)
+
+
+def dispatch_tool_call(controller: MacController, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    """Execute a declared tool call on the MacController and return a JSON-serializable dict."""
+    a = args or {}
+    try:
+        if name == "click":
+            res = controller.click(
+                x=float(a["x"]),
+                y=float(a["y"]),
+                button=str(a.get("button", "left")),
+                clicks=int(a.get("clicks", 1)),
+            )
+        elif name == "move_mouse":
+            res = controller.move_mouse(x=float(a["x"]), y=float(a["y"]))
+        elif name == "drag":
+            res = controller.drag(
+                x1=float(a["x1"]),
+                y1=float(a["y1"]),
+                x2=float(a["x2"]),
+                y2=float(a["y2"]),
+            )
+        elif name == "scroll":
+            res = controller.scroll(
+                dy=int(a["dy"]),
+                dx=int(a.get("dx", 0)),
+                x=float(a["x"]) if a.get("x") is not None else None,
+                y=float(a["y"]) if a.get("y") is not None else None,
+            )
+        elif name == "type_text":
+            res = controller.type_text(text=str(a["text"]))
+        elif name == "type_and_submit":
+            res = controller.type_and_submit(
+                text=str(a["text"]),
+                press_enter=bool(a.get("press_enter", True)),
+            )
+        elif name == "run_shell_command":
+            res = controller.run_shell_command(
+                command=str(a["command"]),
+                cwd=str(a["cwd"]) if a.get("cwd") else None,
+            )
+        elif name == "run_in_terminal":
+            res = controller.run_in_terminal(command=str(a["command"]))
+        elif name == "press_key":
+            mods = a.get("modifiers") or []
+            res = controller.press_key(key=str(a["key"]), modifiers=[str(m) for m in mods])
+        elif name == "open_app":
+            res = controller.open_app(app_name=str(a["app_name"]))
+        elif name == "open_url":
+            res = controller.open_url(url=str(a["url"]))
+        elif name == "get_active_app":
+            res = controller.get_active_app()
+        elif name == "wait":
+            res = controller.wait(seconds=float(a["seconds"]))
+        else:
+            res = f"Unknown tool: {name}"
+        return {"result": res}
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"}

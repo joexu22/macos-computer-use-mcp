@@ -10,3 +10,9 @@ mac_input
 # python
 __pycache__/
 *.pyc
+.venv/
+voice/.venv/
+
+# secrets
+.env
+voice/.env

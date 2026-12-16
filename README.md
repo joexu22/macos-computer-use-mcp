@@ -115,6 +115,22 @@ App-level automation via Apple Events (e.g. AppleScript telling a browser to ope
 screencapture -x /tmp/t.png && echo ok   # needs Screen Recording
 ```
 
+## Voice-Activated Mode (Optional)
+
+Want to drive this Mac hands-free with your voice (like OpenAI's Skydive)? See [`voice/`](voice/README.md) — an optional Gemini Live API voice + live-screen + computer-use companion that keeps the core MCP server zero-dependency while adding:
+
+- **Push-to-talk (`Control + Option + Command`)**: stream voice + live screenshots to `gemini-4-live` and hear spoken responses back
+- **Direct desktop & terminal control**: mouse/keyboard actions, `type_and_submit` into any focused app/CLI, `run_shell_command`, and `run_in_terminal`
+- **Built-in safety**: double-tap `Esc` instant kill switch, `--dry-run` mode, and confirmation prompts for destructive shortcuts/commands
+
+```sh
+cd voice
+cp .env.example .env   # add GEMINI_API_KEY
+uv sync
+uv run voice-control --check-permissions
+uv run voice-control
+```
+
 ## Security
 
 This server grants an MCP client full control of the desktop it runs on and the ability

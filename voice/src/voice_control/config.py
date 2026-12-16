@@ -1,0 +1,44 @@
+"""Configuration for voice-control."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+DEFAULT_LIVE_MODEL = "gemini-4-live"
+
+
+@dataclass
+class Settings:
+    api_key: str = ""
+    model: str = DEFAULT_LIVE_MODEL
+    voice_name: str = "Aoede"
+    fps: float = 1.0
+    max_frame_width: int = 1280
+    jpeg_quality: int = 75
+    input_sample_rate: int = 16000
+    output_sample_rate: int = 24000
+    audio_chunk_ms: int = 40
+    dry_run: bool = False
+    confirm_sensitive: bool = True
+    double_esc_window_s: float = 0.45
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        model: str | None = None,
+        fps: float | None = None,
+        dry_run: bool = False,
+        confirm_sensitive: bool = True,
+    ) -> "Settings":
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        resolved_model = model or os.getenv("GEMINI_LIVE_MODEL") or DEFAULT_LIVE_MODEL
+        return cls(
+            api_key=api_key,
+            model=resolved_model,
+            fps=fps if fps is not None else 1.0,
+            dry_run=dry_run,
+            confirm_sensitive=confirm_sensitive,
+        )
