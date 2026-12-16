@@ -1,0 +1,12 @@
+[submodule "research/ai-waifu"]
+	path = research/ai-waifu
+	url = https://github.com/joexu22/ai-waifu.git
+[submodule "research/self-operating-computer"]
+	path = research/self-operating-computer
+	url = https://github.com/joexu22/self-operating-computer.git
+[submodule "research/eigent"]
+	path = research/eigent
+	url = https://github.com/joexu22/eigent.git
+[submodule "research/py-gpt"]
+	path = research/py-gpt
+	url = https://github.com/joexu22/py-gpt.git
