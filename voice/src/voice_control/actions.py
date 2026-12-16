@@ -9,6 +9,7 @@ from typing import Callable, Iterable
 
 import Quartz
 
+from .a11y import get_som_element, list_som_ids
 from .screen import get_logical_screen_size, norm_to_logical
 
 
@@ -253,6 +254,29 @@ class MacController:
             time.sleep(0.04)
 
         return f"Clicked {btn} ({clicks}x) at ({x:.0f}, {y:.0f})."
+
+    def click_element(self, element_id: int, button: str = "left", clicks: int = 1) -> str:
+        """Click a numbered Set-of-Mark Accessibility element by its badge ID."""
+        el = get_som_element(element_id)
+        if el is None:
+            ids = list_som_ids()
+            return f"Element #{element_id} not found in latest screenshot (available IDs: {ids[:20]})."
+        label = el.label or el.role
+        res = self.click(el.cx, el.cy, button=button, clicks=clicks)
+        return f"Element #{element_id} ({label}): {res}"
+
+    def type_into_element(self, element_id: int, text: str, press_enter: bool = True) -> str:
+        """Click a numbered Set-of-Mark field by ID to focus it, then type text and optionally submit."""
+        el = get_som_element(element_id)
+        if el is None:
+            ids = list_som_ids()
+            return f"Element #{element_id} not found in latest screenshot (available IDs: {ids[:20]})."
+        click_res = self.click(el.cx, el.cy, button="left", clicks=1)
+        if self.safety.dry_run or self.safety.interrupted:
+            return f"Element #{element_id} ({el.label or el.role}): {click_res}"
+        time.sleep(0.08)
+        type_res = self.type_and_submit(text, press_enter=press_enter)
+        return f"Element #{element_id} ({el.label or el.role}): {type_res}"
 
     def drag(self, x1: float, y1: float, x2: float, y2: float, steps: int = 12) -> str:
         px1, py1 = norm_to_logical(x1, y1)

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw
 import Quartz
 
+from .a11y import UIElementInfo, capture_som_elements
+
 
 @dataclass(frozen=True)
 class ScreenFrame:
@@ -84,13 +86,46 @@ def norm_to_logical(x_norm: float, y_norm: float) -> tuple[float, float]:
     return (x_clamped / 1000.0) * width, (y_clamped / 1000.0) * height
 
 
+def _draw_som_badges(img: Image.Image, elements: dict[int, UIElementInfo]) -> Image.Image:
+    """Draw numbered Set-of-Mark badges [1..N] at exact Accessibility element centers."""
+    if not elements:
+        return img
+    w, h = img.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    for idx, el in elements.items():
+        cx = int(round((el.cx / 1000.0) * w))
+        cy = int(round((el.cy / 1000.0) * h))
+        # Tiny anchor dot at the exact click center
+        draw.ellipse([(cx - 3, cy - 3), (cx + 3, cy + 3)], fill=(255, 210, 40, 235))
+
+        tag = str(idx)
+        tw = 9 + 6 * len(tag)
+        th = 14
+        bx = max(2, min(w - tw - 2, cx - tw // 2))
+        by = max(2, min(h - th - 2, cy - th - 4))
+        draw.rounded_rectangle(
+            [(bx, by), (bx + tw, by + th)],
+            radius=3,
+            fill=(255, 200, 30, 230),
+            outline=(15, 18, 24, 245),
+            width=1,
+        )
+        draw.text((bx + 4, by + 1), tag, fill=(10, 12, 16, 255))
+
+    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
+
 def capture_screen(
     max_width: int = 1280,
     jpeg_quality: int = 75,
     annotate_grid: bool = True,
+    annotate_som: bool = True,
 ) -> ScreenFrame:
     """Capture the main macOS display (including cursor) and resize to JPEG bytes."""
     logical_w, logical_h = get_logical_screen_size()
+    som_elements = capture_som_elements(max_elements=40) if annotate_som else {}
     fd, tmp_path = tempfile.mkstemp(prefix="vc_frame_", suffix=".jpg")
     os.close(fd)
     try:
@@ -114,6 +149,8 @@ def capture_screen(
                 img = img.resize(new_size, Image.Resampling.BILINEAR)
             if annotate_grid:
                 img = _draw_coordinate_grid(img)
+            if som_elements:
+                img = _draw_som_badges(img, som_elements)
             enc_w, enc_h = img.size
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=jpeg_quality, optimize=False)

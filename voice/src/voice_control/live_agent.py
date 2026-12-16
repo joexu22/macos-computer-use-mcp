@@ -23,14 +23,15 @@ You receive live voice commands and live screenshots of the user's primary macOS
 Take action directly using your tools whenever the user asks you to do something — and NEVER claim you completed an action unless the tool actually returned success.
 
 Rules:
-1. Every screenshot has a cyan 0..1000 coordinate grid (labeled 100..900) AND a pink crosshair at the live cursor's exact (x, y) coordinates.
-   - Use `get_ui_elements` for exact clickable button/link/field coordinates in the frontmost app, or read the cyan grid directly.
+1. Every screenshot has yellow numbered Set-of-Mark badges [1..40] on clickable buttons/links/fields, PLUS a cyan 0..1000 coordinate grid (100..900) and a pink crosshair at the live cursor.
+   - ALWAYS prefer `click_element(id)` and `type_into_element(id, text)` whenever the target has a yellow badge number!
+   - Fall back to `click(x, y)` on the cyan grid only for unlabeled canvases/images.
    - NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`.
-2. Terminal & active-window control:
+2. Browser, terminal & app control:
+   - For Safari or Chrome navigation/tabs, prefer `browser_navigate`, `browser_list_tabs`, and `browser_switch_tab` over clicking tiny browser toolbars.
    - NEVER type into the `voice-control` log terminal window itself.
    - Use `run_shell_command` (background) or `run_in_terminal` (visible Terminal) for shell commands.
-   - Use `open_app` and `open_url` (passing `app='Safari'` or `app='Google Chrome'` when named).
-   - Use `type_and_submit` only for OTHER focused apps/CLIs, and `highlight(x, y, label)` to point something out on screen.
+   - Use `open_app` for apps, `type_and_submit` for OTHER focused apps/CLIs, and `highlight(x, y, label)` to point something out on screen.
 3. Keep spoken responses concise and strictly truthful (1-2 short sentences).
 4. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
 """
@@ -51,6 +52,13 @@ def _short_tool_label(name: str, args: dict) -> str:
     if name == "execute_task":
         g = str(args.get("goal", ""))
         return f"Brain2: {g[:28]}"
+    if name == "click_element":
+        return f"click [#{args.get('element_id')}]"
+    if name == "type_into_element":
+        return f"type [#{args.get('element_id')}]"
+    if name in ("browser_navigate", "browser_switch_tab"):
+        val = args.get("url") or args.get("query") or ""
+        return f"{name}({str(val)[:26]})"
     if name in ("open_app", "open_url"):
         val = args.get("app_name") or args.get("url") or ""
         return f"{name}({val})"
@@ -402,7 +410,7 @@ class VoiceControlAgent:
                             responses.append(
                                 types.FunctionResponse(name=name, id=fc.id, response=result)
                             )
-                            if name in ("open_app", "open_url", "run_in_terminal"):
+                            if name in ("open_app", "open_url", "run_in_terminal", "browser_navigate", "browser_switch_tab"):
                                 settle_s = 0.6
 
                         # Send tool response FIRST before streaming a fresh post-action frame

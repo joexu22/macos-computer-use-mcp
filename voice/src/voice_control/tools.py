@@ -8,6 +8,7 @@ from google.genai import types
 
 from .a11y import format_frontmost_ui
 from .actions import MacController
+from .browser import browser_list_tabs, browser_navigate, browser_switch_tab
 
 
 def build_computer_use_tools(*, include_planner: bool = False) -> types.Tool:
@@ -35,6 +36,77 @@ def build_computer_use_tools(*, include_planner: bool = False) -> types.Tool:
             )
         )
     decls.extend([
+        types.FunctionDeclaration(
+            name="click_element",
+            description=(
+                "Click a numbered yellow Set-of-Mark badge [1..40] shown on the latest screenshot. "
+                "ALWAYS prefer this over raw click(x, y) when the target has a numbered badge — "
+                "it hits the exact Accessibility element center with 0% pixel-guessing error."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "element_id": types.Schema(type=types.Type.INTEGER, description="Badge number shown on screen (e.g. 14)"),
+                    "button": types.Schema(type=types.Type.STRING, description="'left' or 'right' (default 'left')"),
+                    "clicks": types.Schema(type=types.Type.INTEGER, description="1 for single, 2 for double (default 1)"),
+                },
+                required=["element_id"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="type_into_element",
+            description=(
+                "Click a numbered Set-of-Mark input/search field [1..40] by ID to focus it, "
+                "then type text and optionally press Return."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "element_id": types.Schema(type=types.Type.INTEGER, description="Badge number of the input field"),
+                    "text": types.Schema(type=types.Type.STRING, description="Exact text to type"),
+                    "press_enter": types.Schema(type=types.Type.BOOLEAN, description="Press Return after typing (default true)"),
+                },
+                required=["element_id", "text"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="browser_navigate",
+            description=(
+                "Navigate the active tab (or open a new tab) directly in Safari or Google Chrome "
+                "and bring the browser to the front — no need to click the address bar."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "url": types.Schema(type=types.Type.STRING, description="http:// or https:// URL"),
+                    "browser": types.Schema(type=types.Type.STRING, description="'Safari' or 'Google Chrome' (optional)"),
+                    "new_tab": types.Schema(type=types.Type.BOOLEAN, description="Open in a new tab instead of current tab (default false)"),
+                },
+                required=["url"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="browser_list_tabs",
+            description="List open tab titles and URLs in Google Chrome or Safari.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "browser": types.Schema(type=types.Type.STRING, description="'Safari' or 'Google Chrome' (optional)"),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="browser_switch_tab",
+            description="Switch directly to an open tab in Google Chrome or Safari matching a title/URL keyword.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(type=types.Type.STRING, description="Keyword matching tab title or URL (e.g. 'github', 'hacker news')"),
+                    "browser": types.Schema(type=types.Type.STRING, description="'Safari' or 'Google Chrome' (optional)"),
+                },
+                required=["query"],
+            ),
+        ),
         types.FunctionDeclaration(
             name="get_ui_elements",
             description=(
@@ -297,6 +369,38 @@ def dispatch_tool_call(
                 res = planner.execute_task(goal=str(a["goal"]))
         elif name == "get_ui_elements":
             res = format_frontmost_ui(query=str(a.get("query", "")))
+        elif name == "click_element":
+            res = controller.click_element(
+                element_id=int(a["element_id"]),
+                button=str(a.get("button", "left")),
+                clicks=int(a.get("clicks", 1)),
+            )
+        elif name == "type_into_element":
+            res = controller.type_into_element(
+                element_id=int(a["element_id"]),
+                text=str(a["text"]),
+                press_enter=bool(a.get("press_enter", True)),
+            )
+        elif name == "browser_navigate":
+            res = browser_navigate(
+                controller.safety,
+                url=str(a["url"]),
+                browser=str(a["browser"]) if a.get("browser") else None,
+                new_tab=bool(a.get("new_tab", False)),
+                active_app=controller.get_active_app(),
+            )
+        elif name == "browser_list_tabs":
+            res = browser_list_tabs(
+                browser=str(a["browser"]) if a.get("browser") else None,
+                active_app=controller.get_active_app(),
+            )
+        elif name == "browser_switch_tab":
+            res = browser_switch_tab(
+                controller.safety,
+                query=str(a["query"]),
+                browser=str(a["browser"]) if a.get("browser") else None,
+                active_app=controller.get_active_app(),
+            )
         elif name == "click":
             res = controller.click(
                 x=float(a["x"]),

@@ -6,6 +6,8 @@
   </a>
   &nbsp;
   <a href="jepa_control/docs/results.html">Interactive D3.js Scientific Results</a>
+  &nbsp;·&nbsp;
+  <a href="ROADMAP.md">L1 → L4 Autopilot Roadmap</a>
 </p>
 
 > **Treating a personal computer as a robotic plant** — mapping raw multimodal user inputs (mouse, keyboard, trackpad, screen, voice) onto an extensible **Discrete Action ISA** (HID → OS/Accessibility → Compiled/Kernel) controlled by a sub-millisecond JEPA world model.

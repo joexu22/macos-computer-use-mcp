@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass
+import threading
 import time
 
 import AppKit
 import ApplicationServices as AS
+import Quartz
 
-from .screen import get_logical_screen_size
+
+def _logical_screen_size() -> tuple[float, float]:
+    bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    return float(bounds.size.width), float(bounds.size.height)
 
 
 INTERACTIVE_ROLES: set[str] = {
@@ -86,7 +91,7 @@ def inspect_frontmost_ui(
     win_title = str(_ax_attr(win, "AXTitle") or "")
     header = f"Frontmost: {app_name}" + (f" — {win_title}" if win_title else "")
 
-    sw, sh = get_logical_screen_size()
+    sw, sh = _logical_screen_size()
     q_low = query.strip().lower()
     deadline = time.monotonic() + time_budget_s
 
@@ -155,3 +160,30 @@ def format_frontmost_ui(query: str = "", max_elements: int = 45) -> str:
         val = f' value="{e.value_preview}"' if e.value_preview else ""
         lines.append(f"- [{e.role}] {lbl}{val} @ ({e.cx}, {e.cy}) size={e.w}x{e.h}")
     return "\n".join(lines)
+
+
+_SOM_LOCK = threading.Lock()
+_SOM_ELEMENTS: dict[int, UIElementInfo] = {}
+
+
+def capture_som_elements(max_elements: int = 40, time_budget_s: float = 0.22) -> dict[int, UIElementInfo]:
+    """Capture interactive UI elements for the frontmost window and store 1-based SoM IDs."""
+    try:
+        _, elems = inspect_frontmost_ui(max_elements=max_elements, time_budget_s=time_budget_s)
+    except Exception:
+        elems = []
+    mapping = {idx: el for idx, el in enumerate(elems, start=1)}
+    with _SOM_LOCK:
+        _SOM_ELEMENTS.clear()
+        _SOM_ELEMENTS.update(mapping)
+    return mapping
+
+
+def get_som_element(element_id: int) -> UIElementInfo | None:
+    with _SOM_LOCK:
+        return _SOM_ELEMENTS.get(int(element_id))
+
+
+def list_som_ids() -> list[int]:
+    with _SOM_LOCK:
+        return sorted(_SOM_ELEMENTS.keys())

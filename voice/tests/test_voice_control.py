@@ -32,6 +32,11 @@ def test_tool_schema_and_live_config() -> None:
     expected = {
         "execute_task",
         "get_ui_elements",
+        "click_element",
+        "type_into_element",
+        "browser_navigate",
+        "browser_list_tabs",
+        "browser_switch_tab",
         "click",
         "move_mouse",
         "drag",
@@ -235,3 +240,26 @@ def test_a11y_inspector_and_planner_helpers() -> None:
 
     parsed = parse_planner_json('```json\n{"status": "done", "summary": "ok"}\n```')
     assert parsed["status"] == "done" and parsed["summary"] == "ok"
+
+
+def test_som_badges_and_browser_tools() -> None:
+    from voice_control.a11y import _SOM_ELEMENTS, UIElementInfo
+
+    # Inject a synthetic SoM element and verify click_element / type_into_element dry-run lookup
+    _SOM_ELEMENTS[99] = UIElementInfo("AXButton", "TestSubmit", 500, 300, 80, 30)
+    ctrl = MacController(SafetyController(dry_run=True))
+
+    res_click = dispatch_tool_call(ctrl, "click_element", {"element_id": 99})
+    assert "TestSubmit" in res_click["result"] and "[DRY RUN]" in res_click["result"]
+
+    res_type = dispatch_tool_call(ctrl, "type_into_element", {"element_id": 99, "text": "hello"})
+    assert "TestSubmit" in res_type["result"] and "[DRY RUN]" in res_type["result"]
+
+    res_nav = dispatch_tool_call(ctrl, "browser_navigate", {"url": "https://news.ycombinator.com", "browser": "Safari"})
+    assert "[DRY RUN]" in res_nav["result"] and "Safari" in res_nav["result"]
+
+    res_sw = dispatch_tool_call(ctrl, "browser_switch_tab", {"query": "github", "browser": "Google Chrome"})
+    assert "[DRY RUN]" in res_sw["result"] and "Google Chrome" in res_sw["result"]
+
+    res_tabs = dispatch_tool_call(ctrl, "browser_list_tabs", {"browser": "Google Chrome"})
+    assert "result" in res_tabs and "Google Chrome" in res_tabs["result"]
