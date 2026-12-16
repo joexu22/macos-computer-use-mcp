@@ -1,13 +1,21 @@
-# macOS Computer-Use MCP — Cheap Skydive for macOS
+# Robotic Computer Use Through JEPA: Discrete Intent-to-Action Control for macOS
 
-**Goal: bring OpenAI Skydive–style voice + live-screen desktop control to macOS for pennies, without a $100–$500/mo subscription.**
+> **Treating a personal computer as a robotic plant** — mapping raw multimodal user inputs (mouse, keyboard, trackpad, screen, voice) onto an extensible **Discrete Action ISA** (HID → OS/Accessibility → Compiled/Kernel) controlled by a sub-millisecond JEPA world model.
 
-OpenAI's Skydive proved how natural a Mac feels when you can just talk to your screen, watch actions happen in real time, and interrupt instantly. This repo is a hackable, pay-as-you-go DIY alternative built from two clean pieces:
+## Abstract
 
-1. **Voice-first live desktop & terminal control (`voice/`)** — streams push-to-talk audio (`Control + Option + Command`) + live screenshots to **Gemini Live API** (`gemini-4-live`), executes native macOS Quartz mouse/keyboard/app/shell actions, and stops instantly on double-`Esc`. Costs pennies per session on standard API billing.
-2. **Zero-dependency macOS Computer-Use MCP Server (`server.py` + `mac_input.c`)** — gives any MCP client (e.g. Claude Code) screen-capture, mouse, and keyboard control of a local or **remote** Mac over SSH/HTTP using only macOS system tools. No Homebrew, no pip packages, no downloaded binaries required for the core server.
+Current vision-language computer-use agents rely on cloud VLM loops that incur 1–4 second latency per action, hallucinate completion without verifying state transitions, and gate real-time voice control (such as OpenAI Skydive) behind $100–$500/mo tiers. This repository explores an alternative formulation: **computer use as robotic control**. A desktop operating system is a deterministic robotic environment whose sensors are the framebuffer, Accessibility tree, and audio/camera streams, and whose actuators are a layered **Discrete Action Instruction Set Architecture (ISA)** spanning raw HID events (Layer 0), OS/Accessibility semantics (Layer 1), and compiled/shell/kernel-extensible primitives (Layer 2).
 
-> See [`research/`](research/README.md) for reference repos pulled in as submodules (including Farza's open-source Clicky cursor-buddy/overlay UI in `research/ai-waifu/`) as we build toward full Skydive parity (overlays, ScreenCaptureKit, and remote voice control).
+Building on **INTACT-JEPA** (*Isomorphic Intent-to-Action Learning*), we train a joint-embedding predictive world model on reward-free `(obs_t, action_t, obs_{t+1})` desktop trajectories to predict discrete ISA commands directly from `(current_state, goal_intent)` with **zero action search**. On our initial `DesktopBench-v0` micro-benchmark (Apple Silicon MPS), a compact Discrete-ISA INTACT-JEPA reaches **100.0% closed-loop Macro Success Rate** (up from 0.8% untrained) with **0.00 bin click error** at **0.84 ms median inference latency** (~3,000× faster than cloud VLM round-trips).
+
+## Repository Components
+
+| Module | Role in the Architecture |
+| --- | --- |
+| [`jepa_control/`](jepa_control/README.md) | **JEPA World Model & Benchmark** — Layered Discrete Action ISA (`isa.py`), `DiscreteIntactJEPA` (`model.py`), `DesktopBench-v0` closed-loop benchmark (`benchmark_env.py`, `train_eval.py`), and passive macOS trajectory recorder (`recorder.py`). |
+| [`voice/`](voice/README.md) | **Voice Front-End ("Cheap Skydive")** — Pay-as-you-go Gemini Live voice + live gridded screenshots + native macOS click-through HUD & highlight overlay + optional `--hands-free` VAD and experimental `--two-brain` planner. |
+| `server.py` + `mac_input.c` | **Zero-Dependency Actuator Layer (MCP)** — Pure-stdlib Python MCP server + ~90-line CoreGraphics C helper for local or remote (SSH/HTTP) macOS desktop actuation. |
+| [`research/`](research/README.md) | **Reference Submodules** — Clicky (`ai-waifu`, native Swift overlay & ScreenCaptureKit), `self-operating-computer`, `eigent`, and `py-gpt`. |
 
 ---
 

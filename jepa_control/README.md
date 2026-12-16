@@ -1,6 +1,6 @@
-# jepa-control — Discrete-ISA INTACT-JEPA for Computer Use
+# Robotic Computer Use Through JEPA (`jepa_control`)
 
-Experimental proof-of-concept applying **INTACT-JEPA** (intent-to-action world modeling) to macOS computer use by treating desktop controls as a layered **Discrete Action ISA**:
+Core world-model, Discrete Action ISA, passive macOS trajectory recorder, and benchmark suite for **Robotic Computer Use Through JEPA** — treating macOS desktop controls as a layered **Discrete Action ISA**:
 
 - **Layer 0 (HID)**: `NOOP`, `CLICK(x, y)`, `DOUBLE_CLICK(x, y)`, `RIGHT_CLICK(x, y)`, `SCROLL_UP`, `SCROLL_DOWN`, `KEY_SHORTCUT(id)`
 - **Layer 1 (OS/AX)**: `FOCUS_APP(id)`, `INVOKE_AX(id)`
