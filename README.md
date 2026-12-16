@@ -1,11 +1,19 @@
-# macOS Computer-Use MCP Server
+# macOS Computer-Use MCP — Cheap Skydive for macOS
 
-A tiny [Model Context Protocol](https://modelcontextprotocol.io) server that gives
-an MCP client (e.g. Claude Code) **screen-capture, mouse, and keyboard control of a
-macOS desktop** — using only system tools. No Homebrew, no pip packages, no
-downloaded binaries.
+**Goal: bring OpenAI Skydive–style voice + live-screen desktop control to macOS for pennies, without a $100–$500/mo subscription.**
 
-- `server.py` — stdio MCP server, pure Python 3 (standard library only)
+OpenAI's Skydive proved how natural a Mac feels when you can just talk to your screen, watch actions happen in real time, and interrupt instantly. This repo is a hackable, pay-as-you-go DIY alternative built from two clean pieces:
+
+1. **Voice-first live desktop & terminal control (`voice/`)** — streams push-to-talk audio (`Control + Option + Command`) + live screenshots to **Gemini Live API** (`gemini-4-live`), executes native macOS Quartz mouse/keyboard/app/shell actions, and stops instantly on double-`Esc`. Costs pennies per session on standard API billing.
+2. **Zero-dependency macOS Computer-Use MCP Server (`server.py` + `mac_input.c`)** — gives any MCP client (e.g. Claude Code) screen-capture, mouse, and keyboard control of a local or **remote** Mac over SSH/HTTP using only macOS system tools. No Homebrew, no pip packages, no downloaded binaries required for the core server.
+
+> See [`research/`](research/README.md) for reference repos pulled in as submodules (including Farza's open-source Clicky cursor-buddy/overlay UI in `research/ai-waifu/`) as we build toward full Skydive parity (overlays, ScreenCaptureKit, and remote voice control).
+
+---
+
+## Core MCP Server (`server.py` + `mac_input.c`)
+
+- `server.py` — stdio & HTTP MCP server, pure Python 3 (standard library only)
 - `mac_input.c` — a ~90-line CoreGraphics helper for mouse events, built with the
   system `clang`
 
