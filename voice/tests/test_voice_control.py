@@ -22,7 +22,12 @@ from voice_control.tools import build_computer_use_tools, dispatch_tool_call
 
 
 def test_tool_schema_and_live_config() -> None:
-    tools = build_computer_use_tools()
+    tools_default = build_computer_use_tools(include_planner=False)
+    names_default = {d.name for d in tools_default.function_declarations}
+    assert "execute_task" not in names_default
+    assert "get_ui_elements" in names_default
+
+    tools = build_computer_use_tools(include_planner=True)
     names = {d.name for d in tools.function_declarations}
     expected = {
         "execute_task",

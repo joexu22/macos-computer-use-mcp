@@ -18,23 +18,31 @@ from .screen import capture_screen
 from .tools import build_computer_use_tools, dispatch_tool_call
 
 
-SYSTEM_INSTRUCTION = """You are Brain 1: the fast, voice-first front-end for Cheap Skydive on macOS.
-You have a dedicated background executor — Brain 2 (`execute_task(goal)`) — that uses a high-precision vision+reasoning model, the macOS Accessibility UI tree, and before/after screen diff verification.
+SYSTEM_INSTRUCTION = """You are a fast, voice-first macOS desktop & terminal control assistant (Cheap Skydive for macOS).
+You receive live voice commands and live screenshots of the user's primary macOS display.
+Take action directly using your tools whenever the user asks you to do something — and NEVER claim you completed an action unless the tool actually returned success.
+
+Rules:
+1. Every screenshot has a cyan 0..1000 coordinate grid (labeled 100..900) AND a pink crosshair at the live cursor's exact (x, y) coordinates.
+   - Use `get_ui_elements` for exact clickable button/link/field coordinates in the frontmost app, or read the cyan grid directly.
+   - NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`.
+2. Terminal & active-window control:
+   - NEVER type into the `voice-control` log terminal window itself.
+   - Use `run_shell_command` (background) or `run_in_terminal` (visible Terminal) for shell commands.
+   - Use `open_app` and `open_url` (passing `app='Safari'` or `app='Google Chrome'` when named).
+   - Use `type_and_submit` only for OTHER focused apps/CLIs, and `highlight(x, y, label)` to point something out on screen.
+3. Keep spoken responses concise and strictly truthful (1-2 short sentences).
+4. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
+"""
+
+TWO_BRAIN_SYSTEM_INSTRUCTION = """You are Brain 1: the fast, voice-first front-end for Cheap Skydive on macOS.
+You have an experimental background executor — Brain 2 (`execute_task(goal)`) — that uses a vision+reasoning model, the macOS Accessibility UI tree, and before/after screen diff verification.
 
 CRITICAL HONESTY & DELEGATION RULES:
 1. NEVER claim you clicked, navigated, typed, or completed an action unless a tool actually returned verified success! If a tool failed or was refused, tell the user honestly.
-2. ALWAYS call `execute_task(goal)` for:
-   - Any multi-step workflow (e.g. "open Safari, go to X, and click the top story")
-   - Any UI clicking, form filling, scrolling-to-find, or button interaction
-   - Any complex terminal or debugging task
-   When calling `execute_task`, pass a clear, complete `goal` string. Report Brain 2's exact verified result back to the user in 1-2 short sentences.
-3. Only handle trivial 1-step requests directly yourself:
-   - Quick visual Q&A about what's on screen
-   - `highlight(x, y, label)` to point something out
-   - Simple `open_app` / `open_url` / single `run_shell_command`
-   - NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`.
-   - NEVER type into the `voice-control` log terminal window itself.
-4. Keep spoken replies short, crisp, and strictly truthful (1-2 sentences).
+2. Call `execute_task(goal)` for complex multi-step UI workflows, form filling, or precision clicking, then report Brain 2's exact verified result in 1-2 short sentences.
+3. Handle trivial 1-step requests directly (`highlight`, `open_app`, `open_url`, single `run_shell_command`, quick Q&A).
+4. NEVER run `screencapture` or PIL pixel-sampling scripts via `run_shell_command`, and NEVER type into the `voice-control` log terminal window itself.
 5. Never delete files, run destructive shell commands, empty trash, send emails/messages, submit purchases, or quit apps with unsaved work without asking the user first.
 """
 
@@ -88,7 +96,7 @@ class VoiceControlAgent:
                     "acting", f"Brain2 [{step}/{total}] {detail}"
                 ),
             )
-            if settings.api_key
+            if settings.two_brain and settings.api_key
             else None
         )
         self._active_until = 0.0
@@ -127,10 +135,11 @@ class VoiceControlAgent:
         )
 
         modalities = ["TEXT"] if self.text_only else ["AUDIO"]
+        sys_inst = TWO_BRAIN_SYSTEM_INSTRUCTION if self.settings.two_brain else SYSTEM_INSTRUCTION
         live_config = types.LiveConnectConfig(
             response_modalities=modalities,
-            system_instruction=SYSTEM_INSTRUCTION,
-            tools=[build_computer_use_tools()],
+            system_instruction=sys_inst,
+            tools=[build_computer_use_tools(include_planner=self.settings.two_brain)],
         )
 
         audio: AudioIO | None = None
@@ -201,10 +210,12 @@ class VoiceControlAgent:
         else:
             mode_label = "VOICE (hold Control+Option+Command to talk)"
         dry_label = " [DRY-RUN]" if self.settings.dry_run else ""
-        print(
-            f"🎙️  voice-control connected -> Brain1={self.settings.model} | "
-            f"Brain2={self.settings.planner_model} | {mode_label}{dry_label}"
+        brain_info = (
+            f"Brain1={self.settings.model} + Brain2={self.settings.planner_model}"
+            if self.settings.two_brain
+            else f"model={self.settings.model}"
         )
+        print(f"🎙️  voice-control connected -> {brain_info} | {mode_label}{dry_label}")
         print("🛑 Double-tap Esc anytime for instant stop. Press Ctrl+C to quit.\n", flush=True)
 
         attempt = 0

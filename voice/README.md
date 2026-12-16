@@ -35,6 +35,9 @@ uv run voice-control
 # Continuous hands-free mode (energy-VAD + speaker echo gate; Esc×2 pauses, ⌃⌥⌘ overrides)
 uv run voice-control --hands-free
 
+# Experimental two-brain mode (delegates complex tasks to Brain 2 verified planner)
+uv run voice-control --two-brain
+
 # Adjust hands-free mic sensitivity if your room is noisy
 uv run voice-control --hands-free --vad-threshold 700
 

@@ -10,28 +10,31 @@ from .a11y import format_frontmost_ui
 from .actions import MacController
 
 
-def build_computer_use_tools() -> types.Tool:
+def build_computer_use_tools(*, include_planner: bool = False) -> types.Tool:
     """Return Gemini function declarations for macOS computer control."""
-    decls = [
-        types.FunctionDeclaration(
-            name="execute_task",
-            description=(
-                "Delegate any multi-step, visual clicking, UI navigation, form-filling, or complex "
-                "desktop/terminal task to Brain 2 (engineering-precision verified executor with "
-                "Accessibility UI tree + before/after visual verification). ALWAYS prefer this for "
-                "real UI interactions instead of guessing clicks yourself."
-            ),
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "goal": types.Schema(
-                        type=types.Type.STRING,
-                        description="Clear, specific description of the exact outcome to achieve on screen",
-                    ),
-                },
-                required=["goal"],
-            ),
-        ),
+    decls: list[types.FunctionDeclaration] = []
+    if include_planner:
+        decls.append(
+            types.FunctionDeclaration(
+                name="execute_task",
+                description=(
+                    "Delegate any multi-step, visual clicking, UI navigation, form-filling, or complex "
+                    "desktop/terminal task to Brain 2 (experimental verified executor with "
+                    "Accessibility UI tree + before/after visual verification)."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "goal": types.Schema(
+                            type=types.Type.STRING,
+                            description="Clear, specific description of the exact outcome to achieve on screen",
+                        ),
+                    },
+                    required=["goal"],
+                ),
+            )
+        )
+    decls.extend([
         types.FunctionDeclaration(
             name="get_ui_elements",
             description=(
@@ -273,7 +276,7 @@ def build_computer_use_tools() -> types.Tool:
                 required=["seconds"],
             ),
         ),
-    ]
+    ])
     return types.Tool(function_declarations=decls)
 
 

@@ -119,9 +119,14 @@ def main() -> None:
         help=f"Brain 1 Gemini Live model ID (default: env GEMINI_LIVE_MODEL or {DEFAULT_LIVE_MODEL})",
     )
     parser.add_argument(
+        "--two-brain",
+        action="store_true",
+        help="Experimental: enable Brain 2 verified planner (execute_task) via --planner-model",
+    )
+    parser.add_argument(
         "--planner-model",
         default=None,
-        help=f"Brain 2 precision planner model ID (default: env GEMINI_PLANNER_MODEL or {DEFAULT_PLANNER_MODEL})",
+        help=f"Brain 2 planner model ID when --two-brain is set (default: {DEFAULT_PLANNER_MODEL})",
     )
     parser.add_argument(
         "--fps",
@@ -179,6 +184,7 @@ def main() -> None:
         dry_run=args.dry_run,
         confirm_sensitive=not args.no_confirm,
         hands_free=args.hands_free,
+        two_brain=args.two_brain,
         vad_rms_threshold=args.vad_threshold,
     )
 

@@ -27,6 +27,7 @@ class Settings:
     confirm_sensitive: bool = True
     double_esc_window_s: float = 0.45
     hands_free: bool = False
+    two_brain: bool = False
     vad_rms_threshold: float = 800.0
     vad_silence_ms: int = 900
 
@@ -40,6 +41,7 @@ class Settings:
         dry_run: bool = False,
         confirm_sensitive: bool = True,
         hands_free: bool = False,
+        two_brain: bool = False,
         vad_rms_threshold: float = 800.0,
     ) -> "Settings":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
@@ -55,5 +57,6 @@ class Settings:
             dry_run=dry_run,
             confirm_sensitive=confirm_sensitive,
             hands_free=hands_free,
+            two_brain=two_brain,
             vad_rms_threshold=vad_rms_threshold,
         )
