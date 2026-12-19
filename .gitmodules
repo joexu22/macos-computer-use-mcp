@@ -10,3 +10,12 @@
 [submodule "research/py-gpt"]
 	path = research/py-gpt
 	url = https://github.com/joexu22/py-gpt.git
+[submodule "research/ui-tars-desktop"]
+	path = research/ui-tars-desktop
+	url = https://github.com/bytedance/UI-TARS-desktop.git
+[submodule "research/agent-s"]
+	path = research/agent-s
+	url = https://github.com/simular-ai/Agent-S.git
+[submodule "research/open-interpreter"]
+	path = research/open-interpreter
+	url = https://github.com/OpenInterpreter/open-interpreter.git
