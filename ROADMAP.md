@@ -1,5 +1,7 @@
 # Voice Assistant Roadmap
 
+For the source-reviewed OpenSkyDrive and Open Voice Cursor integration plan, see [Integration roadmap — 2026-12-18](INTEGRATION_ROADMAP.md). It maps upstream mechanisms to our current code, with priorities, estimates, dependencies, and acceptance checks.
+
 **Goal:** A fast, rock-solid daily-driver Skydive/Clicky alternative on macOS for pennies per session, with near-zero click misses.
 
 - [x] **Voice-first Gemini Live loop (`voice/`)** with 320ms audio pre-roll, `--hands-free` energy-VAD + speaker echo gate, auto-reconnect, and double-`Esc` kill switch.

@@ -57,8 +57,11 @@ def browser_navigate(
             script = (
                 'tell application "Safari"\n'
                 "  activate\n"
-                f'  if (count of windows) = 0 then make new document with properties {{URL:"{eu}"}}\n'
-                f'  else set URL of current tab of front window to "{eu}"\n'
+                "  if (count of windows) = 0 then\n"
+                f'    make new document with properties {{URL:"{eu}"}}\n'
+                "  else\n"
+                f'    set URL of current tab of front window to "{eu}"\n'
+                "  end if\n"
                 "end tell"
             )
     else:

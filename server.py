@@ -122,6 +122,16 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
     {"name": "run_applescript", "description": "Run an AppleScript snippet via osascript and return its output. Apple Events work over SSH (may need Automation permission for some apps).",
      "inputSchema": {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]}},
+    {"name": "open_app", "description": "Launch or focus a macOS application by name (e.g. 'Safari', 'Terminal', 'Finder').",
+     "inputSchema": {"type": "object", "properties": {"app_name": {"type": "string"}}, "required": ["app_name"]}},
+    {"name": "manage_windows", "description": "Arrange, minimize, or hide macOS windows: minimize_all, hide_others, show_desktop, minimize, maximize, tile_left, tile_right, center, close_window.",
+     "inputSchema": {"type": "object", "properties": {"action": {"type": "string"}, "app_name": {"type": "string", "default": ""}}, "required": ["action"]}},
+    {"name": "mac_exec", "description": "Complete remote/local execution on this MacBook: mode='shell' (zsh), 'python' (python3 -c), 'applescript', 'jxa', 'clipboard_read', or 'clipboard_write'.",
+     "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "mode": {"type": "string", "default": "shell"}, "cwd": {"type": "string"}, "timeout": {"type": "integer", "default": 30}}, "required": ["command"]}},
+    {"name": "read_file", "description": "Read a text file on this MacBook (supports ~ expansion).",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer", "default": 65536}}, "required": ["path"]}},
+    {"name": "write_file", "description": "Create or overwrite a text file on this MacBook (creates parent directories, supports ~ expansion).",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
 ]
 
 def call_tool(name, args):
@@ -159,6 +169,97 @@ def call_tool(name, args):
     if name == "run_applescript":
         rc, out, err = run(["osascript", "-e", str(args["script"])], timeout=30)
         return err_content(err) if rc else text_content(out.decode("utf-8", "replace").strip() or "ok")
+    if name == "open_app":
+        app_name = str(args["app_name"]).strip()
+        if not app_name:
+            return err_content("app_name cannot be empty")
+        rc, _, err = run(["/usr/bin/open", "-a", app_name], timeout=10)
+        return err_content(err.decode("utf-8", "replace")) if rc else text_content(f"opened {app_name}")
+    if name == "manage_windows":
+        act = str(args["action"]).strip().lower().replace("-", "_").replace(" ", "_")
+        app_name = str(args.get("app_name") or "").strip()
+        esc = app_name.replace("\\", "\\\\").replace('"', '\\"')
+        if act in ("minimize_all", "show_desktop", "hide_all"):
+            cond = f'whose background only is false and name is not "{esc}"' if app_name else "whose background only is false"
+            finder_part = '\ntry\n  tell application "Finder" to set collapsed of every window to true\nend try' if app_name.lower() != "finder" else ""
+            script = f'tell application "System Events" to set visible of every process {cond} to false{finder_part}'
+        elif act == "hide_others":
+            if app_name:
+                script = (f'tell application "{esc}" to activate\n'
+                          f'tell application "System Events" to set visible of every process whose background only is false and name is not "{esc}" to false')
+            else:
+                script = ('tell application "System Events"\n'
+                          '  set fn to name of first application process whose frontmost is true\n'
+                          '  set visible of every process whose background only is false and name is not fn to false\n'
+                          'end tell')
+        elif act == "minimize":
+            proc = f'process "{esc}"' if app_name else "(first application process whose frontmost is true)"
+            script = f'tell application "System Events" to tell {proc} to if (count of windows) > 0 then set value of attribute "AXMinimized" of window 1 to true'
+        elif act in ("maximize", "tile_left", "tile_right", "center"):
+            sw, sh = screen_size()
+            sw, sh = (sw or 1440), (sh or 900)
+            mh = 28
+            if act == "maximize": x, y, w, h = 0, mh, sw, sh - mh
+            elif act == "tile_left": x, y, w, h = 0, mh, sw // 2, sh - mh
+            elif act == "tile_right": x, y, w, h = sw // 2, mh, sw - sw // 2, sh - mh
+            else:
+                w, h = int(sw * 0.72), int((sh - mh) * 0.80)
+                x, y = (sw - w) // 2, mh + (sh - mh - h) // 2
+            proc = f'process "{esc}"' if app_name else "(first application process whose frontmost is true)"
+            script = ((f'tell application "{esc}" to activate\n' if app_name else "")
+                      + f'tell application "System Events" to tell {proc}\n'
+                      + f'  if (count of windows) > 0 then\n    set position of window 1 to {{{x}, {y}}}\n    set size of window 1 to {{{w}, {h}}}\n  end if\nend tell')
+        elif act == "close_window":
+            proc = f'process "{esc}"' if app_name else "(first application process whose frontmost is true)"
+            script = f'tell application "System Events" to tell {proc} to keystroke "w" using command down'
+        else:
+            return err_content(f"unknown window action: {act}")
+        rc, out, err = run(["osascript", "-e", script], timeout=10)
+        return err_content(err.decode("utf-8", "replace")) if rc else text_content(out.decode("utf-8", "replace").strip() or f"{act} ok")
+    if name == "mac_exec":
+        mode = str(args.get("mode") or "shell").strip().lower()
+        cmd_str = str(args.get("command") or "")
+        cwd = os.path.expanduser(str(args["cwd"])) if args.get("cwd") else None
+        timeout = max(1, min(60, int(args.get("timeout", 30))))
+        if mode == "clipboard_read":
+            rc, out, err = run(["/usr/bin/pbpaste"], timeout=5)
+            return err_content(err.decode("utf-8", "replace")) if rc else text_content(out.decode("utf-8", "replace")[:8000])
+        if mode == "clipboard_write":
+            p = subprocess.run(["/usr/bin/pbcopy"], input=cmd_str.encode("utf-8"), capture_output=True, timeout=5)
+            return err_content(p.stderr.decode("utf-8", "replace")) if p.returncode else text_content(f"copied {len(cmd_str)} chars")
+        if mode == "applescript":
+            argv = ["osascript", "-e", cmd_str]
+        elif mode == "jxa":
+            argv = ["osascript", "-l", "JavaScript", "-e", cmd_str]
+        elif mode == "python":
+            argv = ["/usr/bin/python3", "-c", cmd_str]
+        elif mode == "shell":
+            argv = ["/bin/zsh", "-lc", cmd_str]
+        else:
+            return err_content(f"unknown mode: {mode}")
+        try:
+            p = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return err_content(f"timeout after {timeout}s")
+        out = p.stdout.decode("utf-8", "replace").strip()
+        err = p.stderr.decode("utf-8", "replace").strip()
+        combined = f"{out}\n[stderr] {err}".strip() if (out and err) else (out or err or "(no output)")
+        body = f"Exit {p.returncode}:\n{combined[:8000]}"
+        return err_content(body) if p.returncode else text_content(body)
+    if name == "read_file":
+        path = os.path.expanduser(str(args["path"]))
+        max_b = max(1, min(1048576, int(args.get("max_bytes", 65536))))
+        with open(path, "rb") as f:
+            data = f.read(max_b)
+        return text_content(data.decode("utf-8", "replace"))
+    if name == "write_file":
+        path = os.path.expanduser(str(args["path"]))
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str(args["content"]))
+        return text_content(f"wrote {len(str(args['content']))} chars to {path}")
     return err_content(f"unknown tool {name}")
 
 def text_content(s):

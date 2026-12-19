@@ -219,6 +219,70 @@ def build_computer_use_tools(*, include_planner: bool = False) -> types.Tool:
             ),
         ),
         types.FunctionDeclaration(
+            name="manage_windows",
+            description=(
+                "Instantly arrange, minimize, or hide macOS windows in one call: "
+                "'minimize_all' (hide all windows, or all except app_name), 'hide_others', "
+                "'show_desktop', 'minimize', 'maximize', 'tile_left', 'tile_right', 'center', or 'close_window'."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "action": types.Schema(
+                        type=types.Type.STRING,
+                        description="Action: minimize_all, hide_others, show_desktop, minimize, maximize, tile_left, tile_right, center, or close_window",
+                    ),
+                    "app_name": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional app name to target (or keep visible for minimize_all/hide_others)",
+                    ),
+                },
+                required=["action"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="run_applescript",
+            description=(
+                "Run any macOS AppleScript or JXA (JavaScript for Automation) snippet via osascript "
+                "to control apps, System Events, Finder, Safari, Music, volume, dark mode, or windows."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "script": types.Schema(type=types.Type.STRING, description="AppleScript or JXA source code"),
+                    "language": types.Schema(
+                        type=types.Type.STRING,
+                        description="'AppleScript' (default) or 'JavaScript' (JXA)",
+                    ),
+                },
+                required=["script"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="mac_exec",
+            description=(
+                "Full local MacBook execution tool — run anything on this Mac: zsh shell commands (mode='shell'), "
+                "Python 3 scripts (mode='python'), AppleScript (mode='applescript'), JXA (mode='jxa'), "
+                "or read/write the clipboard (mode='clipboard_read' / 'clipboard_write')."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "command": types.Schema(
+                        type=types.Type.STRING,
+                        description="Shell command, Python script, AppleScript/JXA snippet, or clipboard text (empty ok for clipboard_read)",
+                    ),
+                    "mode": types.Schema(
+                        type=types.Type.STRING,
+                        description="'shell' (default), 'python', 'applescript', 'jxa', 'clipboard_read', or 'clipboard_write'",
+                    ),
+                    "cwd": types.Schema(type=types.Type.STRING, description="Optional working directory"),
+                    "timeout": types.Schema(type=types.Type.INTEGER, description="Timeout in seconds (1..60, default 30)"),
+                },
+                required=["command"],
+            ),
+        ),
+        types.FunctionDeclaration(
             name="run_shell_command",
             description=(
                 "Execute a macOS zsh command directly in the background and return its stdout/stderr "
@@ -352,16 +416,83 @@ def build_computer_use_tools(*, include_planner: bool = False) -> types.Tool:
     return types.Tool(function_declarations=decls)
 
 
+def _schema_to_json_schema(schema: types.Schema | None) -> dict[str, Any]:
+    """Convert a google.genai.types.Schema into a JSON Schema dict for Live Interactions API."""
+    if schema is None:
+        return {"type": "object", "properties": {}}
+    type_val = getattr(schema, "type", None)
+    type_name = type_val.value.lower() if hasattr(type_val, "value") else str(type_val or "object").lower()
+    out: dict[str, Any] = {"type": type_name}
+    if getattr(schema, "description", None):
+        out["description"] = schema.description
+    if getattr(schema, "properties", None) is not None:
+        out["properties"] = {
+            k: _schema_to_json_schema(v) for k, v in schema.properties.items()
+        }
+    elif type_name == "object":
+        out["properties"] = {}
+    if getattr(schema, "required", None):
+        out["required"] = list(schema.required)
+    if getattr(schema, "items", None) is not None:
+        out["items"] = _schema_to_json_schema(schema.items)
+    if getattr(schema, "enum", None):
+        out["enum"] = list(schema.enum)
+    return out
+
+
+def build_interactions_tools(*, include_planner: bool = False) -> list[dict[str, Any]]:
+    """Return Live Interactions API tool declarations (JSON Schema) for macOS computer control."""
+    tool = build_computer_use_tools(include_planner=include_planner)
+    result: list[dict[str, Any]] = []
+    for decl in tool.function_declarations or []:
+        result.append(
+            {
+                "type": "function",
+                "name": decl.name,
+                "description": decl.description or "",
+                "parameters": _schema_to_json_schema(decl.parameters),
+            }
+        )
+    return result
+
+
+def build_openai_tools(*, include_planner: bool = False) -> list[dict[str, Any]]:
+    """Return OpenAI / DeepSeek compatible tool declarations for macOS computer control."""
+    tool = build_computer_use_tools(include_planner=include_planner)
+    result: list[dict[str, Any]] = []
+    for decl in tool.function_declarations or []:
+        result.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": decl.name,
+                    "description": decl.description or "",
+                    "parameters": _schema_to_json_schema(decl.parameters),
+                },
+            }
+        )
+    return result
+
+
 def dispatch_tool_call(
     controller: MacController,
     name: str,
     args: dict[str, Any] | None,
     *,
     planner: Any | None = None,
+    epoch: int | None = None,
+    observation_id: int | None = None,
 ) -> dict[str, Any]:
     """Execute a declared tool call on the MacController (or Brain 2 planner) and return a JSON-serializable dict."""
     a = args or {}
+    ctx = (
+        controller.execution_context(epoch=epoch, observation_id=observation_id)
+        if hasattr(controller, "execution_context")
+        else None
+    )
     try:
+        if ctx is not None:
+            ctx.__enter__()
         if name == "execute_task":
             if planner is None:
                 res = "Brain 2 planner is not configured."
@@ -431,6 +562,23 @@ def dispatch_tool_call(
                 text=str(a["text"]),
                 press_enter=bool(a.get("press_enter", True)),
             )
+        elif name == "manage_windows":
+            res = controller.manage_windows(
+                action=str(a["action"]),
+                app_name=str(a.get("app_name", "")),
+            )
+        elif name == "run_applescript":
+            res = controller.run_applescript(
+                script=str(a["script"]),
+                language=str(a.get("language", "AppleScript")),
+            )
+        elif name == "mac_exec":
+            res = controller.mac_exec(
+                command=str(a.get("command", "")),
+                mode=str(a.get("mode", "shell")),
+                cwd=str(a["cwd"]) if a.get("cwd") else None,
+                timeout=int(a.get("timeout", 30)),
+            )
         elif name == "run_shell_command":
             res = controller.run_shell_command(
                 command=str(a["command"]),
@@ -466,3 +614,6 @@ def dispatch_tool_call(
         return {"result": res}
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if ctx is not None:
+            ctx.__exit__(None, None, None)

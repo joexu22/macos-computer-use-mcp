@@ -50,14 +50,22 @@ You MUST output ONLY a single JSON object with this exact schema:
 """
 
 
-def compute_frame_diff_pct(jpeg_before: bytes, jpeg_after: bytes) -> float:
-    """Return percentage (0..100) of mean pixel change between two JPEG frames."""
+def compute_frame_diff_pct(
+    before: bytes | np.ndarray, after: bytes | np.ndarray
+) -> float:
+    """Return percentage (0..100) of mean pixel change between two frames (raw RGB arrays or JPEGs)."""
     try:
-        with Image.open(io.BytesIO(jpeg_before)) as img_a, Image.open(io.BytesIO(jpeg_after)) as img_b:
-            a = np.asarray(img_a.convert("RGB").resize((160, 100), Image.Resampling.BILINEAR), dtype=np.float32)
-            b = np.asarray(img_b.convert("RGB").resize((160, 100), Image.Resampling.BILINEAR), dtype=np.float32)
-            diff = np.mean(np.abs(a - b)) / 255.0 * 100.0
-            return round(float(diff), 2)
+        if isinstance(before, np.ndarray) and isinstance(after, np.ndarray):
+            img_a = Image.fromarray(before).resize((160, 100), Image.Resampling.BILINEAR)
+            img_b = Image.fromarray(after).resize((160, 100), Image.Resampling.BILINEAR)
+            a = np.asarray(img_a, dtype=np.float32)
+            b = np.asarray(img_b, dtype=np.float32)
+        else:
+            with Image.open(io.BytesIO(before)) as img_a, Image.open(io.BytesIO(after)) as img_b:
+                a = np.asarray(img_a.convert("RGB").resize((160, 100), Image.Resampling.BILINEAR), dtype=np.float32)
+                b = np.asarray(img_b.convert("RGB").resize((160, 100), Image.Resampling.BILINEAR), dtype=np.float32)
+        diff = np.mean(np.abs(a - b)) / 255.0 * 100.0
+        return round(float(diff), 2)
     except Exception:
         return -1.0
 
@@ -173,11 +181,16 @@ class PrecisionPlanner:
             result_str = str(result.get("result") or result.get("error") or result)
             print(f"      -> {result_str[:160]}", flush=True)
 
-            # Settle briefly and measure real visual screen diff
+            # Settle briefly and measure real visual screen diff on un-annotated raw pixels
             settle = 0.65 if action in ("open_app", "open_url", "run_in_terminal") else 0.25
             time.sleep(settle)
-            frame_after = capture_screen(max_width=1280, jpeg_quality=75, annotate_grid=False)
-            diff_pct = compute_frame_diff_pct(frame_before.jpeg_bytes, frame_after.jpeg_bytes)
+            frame_after = capture_screen(
+                max_width=1280, jpeg_quality=75, annotate_grid=False, annotate_som=False
+            )
+            if frame_before.raw_rgb is not None and frame_after.raw_rgb is not None:
+                diff_pct = compute_frame_diff_pct(frame_before.raw_rgb, frame_after.raw_rgb)
+            else:
+                diff_pct = compute_frame_diff_pct(frame_before.jpeg_bytes, frame_after.jpeg_bytes)
 
             diff_note = f"screen_change_pct={diff_pct:.2f}%"
             if action in ("click", "drag", "scroll", "press_key") and 0.0 <= diff_pct < 0.15:

@@ -1,6 +1,6 @@
 # voice-control — Cheap Skydive for macOS
 
-A lightweight, voice-activated macOS desktop & terminal control assistant powered by the **Gemini Live API** (`gemini-4-live`), native **Quartz** input events, a **PyObjC AppKit** click-through floating HUD + screen highlight overlay, and **PortAudio** (`sounddevice`).
+A lightweight, voice-activated macOS desktop & terminal control assistant powered by **Gemini Live Duplex 1** (`gemini-live-duplex-1` via the `v1beta` Live Interactions API; also supports `gemini-live-1` and `gemini-4-live`), native **Quartz** input events, a **PyObjC AppKit** click-through floating HUD + screen highlight overlay, and **PortAudio** (`sounddevice`).
 
 ## Features
 
@@ -31,11 +31,15 @@ Grant your Terminal app access in **System Settings → Privacy & Security** for
 # 4-second visual HUD & highlight self-demo (zero API cost)
 uv run voice-control --demo
 
-# Live voice + floating HUD + computer use (push-to-talk default)
+# Live full-duplex voice + floating HUD + computer use (push-to-talk default, zero-PCM keepalive)
 uv run voice-control
 
-# Start with persistent listening ON (⌃⌥⌘ Space toggles it live; Esc×2 turns it OFF)
+# Start with Full-Duplex open-mic listening ON (headphones recommended; ⌃⌥⌘ Space toggles it live; Esc×2 turns it OFF)
 uv run voice-control --hands-free
+
+# Switch to Gemini Live 1 (70+ languages, turn-based with barge-in) or legacy gemini-4-live
+uv run voice-control --model gemini-live-1
+uv run voice-control --model gemini-4-live
 
 # Experimental two-brain mode (delegates complex tasks to Brain 2 verified planner)
 uv run voice-control --two-brain

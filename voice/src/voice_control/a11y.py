@@ -4,12 +4,72 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass
+import os
 import threading
 import time
 
 import AppKit
 import ApplicationServices as AS
 import Quartz
+
+
+_AX_WAKE_LOCK = threading.Lock()
+_AX_WOKEN_PIDS: set[int] = set()
+
+
+def _is_chromium_embedded(pid: int) -> bool:
+    """Return True if the running app ships Chromium Embedded Framework (e.g. Spotify)."""
+    try:
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))
+        if app is None:
+            return False
+        bundle_url = app.bundleURL()
+        if bundle_url is None:
+            return False
+        cef_path = os.path.join(
+            str(bundle_url.path()),
+            "Contents",
+            "Frameworks",
+            "Chromium Embedded Framework.framework",
+        )
+        return os.path.exists(cef_path)
+    except Exception:
+        return False
+
+
+def wake_accessibility_tree(pid: int, *, own_pid: int | None = None) -> bool:
+    """One-shot per-PID Accessibility wake for Electron/CEF apps (adapted from Open Voice Cursor).
+
+    Returns True if this call issued the wake request, False if already woken or skipped.
+    """
+    self_pid = os.getpid() if own_pid is None else own_pid
+    if pid <= 0 or pid == self_pid:
+        return False
+    with _AX_WAKE_LOCK:
+        if pid in _AX_WOKEN_PIDS:
+            return False
+        _AX_WOKEN_PIDS.add(pid)
+
+    try:
+        app_el = AS.AXUIElementCreateApplication(int(pid))
+        try:
+            AS.AXUIElementSetMessagingTimeout(app_el, 0.25)
+        except Exception:
+            pass
+        err = AS.AXUIElementSetAttributeValue(app_el, "AXManualAccessibility", True)
+        if _is_chromium_embedded(pid):
+            enh_err = AS.AXUIElementSetAttributeValue(app_el, "AXEnhancedUserInterface", True)
+            if enh_err in (-25204, -25211):  # kAXErrorCannotComplete, kAXErrorAPIDisabled
+                err = enh_err
+        if err in (-25204, -25211):
+            with _AX_WAKE_LOCK:
+                _AX_WOKEN_PIDS.discard(pid)
+            return False
+        return True
+    except Exception:
+        with _AX_WAKE_LOCK:
+            _AX_WOKEN_PIDS.discard(pid)
+        return False
 
 
 def _logical_screen_size() -> tuple[float, float]:
@@ -80,7 +140,12 @@ def inspect_frontmost_ui(
 
     app_name = str(front.localizedName() or "Unknown")
     pid = int(front.processIdentifier())
+    wake_accessibility_tree(pid)
     app_el = AS.AXUIElementCreateApplication(pid)
+    try:
+        AS.AXUIElementSetMessagingTimeout(app_el, 0.25)
+    except Exception:
+        pass
     win = _ax_attr(app_el, "AXFocusedWindow")
     if win is None:
         wins = _ax_attr(app_el, "AXWindows")

@@ -13,6 +13,9 @@ __pycache__/
 .venv/
 voice/.venv/
 
+# macOS
+.DS_Store
+
 # secrets
 .env
 voice/.env

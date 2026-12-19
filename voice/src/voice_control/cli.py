@@ -13,8 +13,11 @@ import time
 from dotenv import load_dotenv
 import sounddevice as sd
 
-from .config import DEFAULT_LIVE_MODEL, DEFAULT_PLANNER_MODEL, Settings
+from .config import DEFAULT_LIVE_MODEL, DEFAULT_PLANNER_MODEL, Settings, is_deepseek_model
+from .deepseek_agent import DeepSeekInteractiveAgent
+from .keystore import load_preferences
 from .live_agent import VoiceControlAgent
+from .onboarding import run_onboarding_window
 from .overlay import NullOverlay, OverlayController, run_with_overlay
 from .screen import capture_screen, get_logical_screen_size
 
@@ -117,7 +120,18 @@ def main() -> None:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Brain 1 Gemini Live model ID (default: env GEMINI_LIVE_MODEL or {DEFAULT_LIVE_MODEL})",
+        help=f"Brain 1 Gemini Live model ID (default: env GEMINI_LIVE_MODEL or {DEFAULT_LIVE_MODEL}; also supports gemini-live-1, gemini-4-live)",
+    )
+    parser.add_argument(
+        "--thinking-level",
+        choices=["minimal", "low", "medium", "high"],
+        default=None,
+        help="Background reasoning depth for Live Interactions models (default: low; minimal is clamped to low on Duplex 1)",
+    )
+    parser.add_argument(
+        "--voice",
+        default=None,
+        help="Preset voice name for Live Interactions models (default: Fola)",
     )
     parser.add_argument(
         "--two-brain",
@@ -144,6 +158,11 @@ def main() -> None:
         "--no-confirm",
         action="store_true",
         help="Skip terminal confirmation prompts for sensitive shortcuts/commands",
+    )
+    parser.add_argument(
+        "--full-access",
+        action="store_true",
+        help="Unrestricted local dev mode: skip confirmation prompts and pre-action target guards (double-Esc kill switch stays active)",
     )
     parser.add_argument(
         "--text-only",
@@ -181,18 +200,39 @@ def main() -> None:
         action="store_true",
         help="Check API key, Screen Recording, Accessibility, and Audio readiness and exit",
     )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Open the native macOS Onboarding & Compatibility Settings window before starting",
+    )
+    parser.add_argument(
+        "--no-setup",
+        action="store_true",
+        help="Skip the Onboarding window even if no API key is configured",
+    )
+    parser.add_argument(
+        "--prompt",
+        default=None,
+        help="Run a single one-shot MacBook command with DeepSeek (e.g. --model deepseek-v4-pro --prompt 'list my windows')",
+    )
     args = parser.parse_args()
 
+    saved_prefs = load_preferences()
     settings = Settings.from_env(
         model=args.model,
         planner_model=args.planner_model,
-        fps=args.fps,
-        dry_run=args.dry_run,
-        confirm_sensitive=not args.no_confirm,
-        hands_free=args.hands_free,
-        two_brain=args.two_brain,
-        vad_rms_threshold=args.vad_threshold,
-        mute_sfx=args.mute_sfx,
+        thinking_level=args.thinking_level,
+        voice_name=args.voice,
+        fps=args.fps if "--fps" in sys.argv else None,
+        dry_run=True if args.dry_run else None,
+        confirm_sensitive=False if (args.no_confirm or args.full_access) else None,
+        full_access=True if args.full_access else None,
+        hands_free=True if args.hands_free else None,
+        two_brain=True if args.two_brain else None,
+        vad_rms_threshold=args.vad_threshold if "--vad-threshold" in sys.argv else None,
+        mute_sfx=True if args.mute_sfx else None,
+        prefs=saved_prefs,
+        use_keychain=True,
     )
 
     if args.check_permissions:
@@ -200,6 +240,32 @@ def main() -> None:
 
     if args.demo:
         run_visual_demo()
+        return
+
+    active_key = settings.deepseek_api_key if is_deepseek_model(settings.model) else settings.api_key
+    should_open_setup = args.setup or (
+        not active_key and not args.text_only and not args.no_setup and not args.prompt
+    )
+    if should_open_setup:
+        updated = run_onboarding_window(settings)
+        if updated is None:
+            print("👋 Setup cancelled.")
+            return
+        settings = updated
+
+    if is_deepseek_model(settings.model):
+        ds_agent = DeepSeekInteractiveAgent(settings, overlay=NullOverlay())
+        try:
+            if args.prompt:
+                reply = ds_agent.run_once(args.prompt)
+                print(reply)
+            else:
+                ds_agent.run_repl()
+        except KeyboardInterrupt:
+            print("\n👋 Stopped.")
+        except Exception as exc:
+            print(f"\n❌ Error: {exc}", file=sys.stderr)
+            sys.exit(1)
         return
 
     use_overlay = (not args.no_overlay) and (not args.text_only)

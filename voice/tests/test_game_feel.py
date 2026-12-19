@@ -146,7 +146,7 @@ def test_runtime_persistent_toggle_and_kill_switch(monkeypatch, capsys, hands_fr
     async def run():
         overlay = OverlayController()
         agent = VoiceControlAgent(
-            Settings(api_key="test", hands_free=hands_free, mute_sfx=muted), overlay=overlay,
+            Settings(api_key="test", model="gemini-4-live", hands_free=hands_free, mute_sfx=muted), overlay=overlay,
         )
         manager = Mock()
         factory = Mock(return_value=manager)

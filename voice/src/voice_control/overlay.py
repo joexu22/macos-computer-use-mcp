@@ -32,6 +32,21 @@ class OverlayController:
     def __init__(self) -> None:
         self._events: queue.Queue[tuple] = queue.Queue()
         self._stop_requested = threading.Event()
+        self._on_toggle_persistent: Callable[[], None] | None = None
+        self._on_kill_switch: Callable[[], None] | None = None
+        self._on_quit: Callable[[], None] | None = None
+
+    def register_actions(
+        self,
+        *,
+        on_toggle_persistent: Callable[[], None] | None = None,
+        on_kill_switch: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
+    ) -> None:
+        """Bind live agent callbacks to the macOS menu bar status item."""
+        self._on_toggle_persistent = on_toggle_persistent
+        self._on_kill_switch = on_kill_switch
+        self._on_quit = on_quit
 
     def set_status(self, state: str, detail: str = "") -> None:
         self._events.put(("status", state, detail))
@@ -66,12 +81,12 @@ class NullOverlay(OverlayController):
 
 
 STATE_STYLES: dict[str, tuple[tuple[float, float, float], str]] = {
-    "idle": ((0.55, 0.62, 0.72), "Hold ⌃⌥⌘  ·  ⌃⌥⌘ Space = persistent"),
-    "hands_free_idle": ((0.22, 0.78, 0.62), "Persistent ON  ·  ⌃⌥⌘ Space = persistent"),
+    "idle": ((0.55, 0.62, 0.72), "Hold ⌃⌥⌘  ·  ⌃⌥⌘ Space = persistent  ·  ⌃⌥⌘ Q = quit"),
+    "hands_free_idle": ((0.22, 0.78, 0.62), "Persistent ON  ·  ⌃⌥⌘ Space = toggle  ·  ⌃⌥⌘ Q = quit"),
     "listening": ((0.18, 0.85, 0.48), "Listening..."),
     "acting": ((0.20, 0.78, 0.98), "Acting"),
     "speaking": ((0.46, 0.56, 1.00), "Speaking..."),
-    "stopped": ((0.96, 0.30, 0.34), "Stopped (Esc×2)  ·  Hold ⌃⌥⌘"),
+    "stopped": ((0.96, 0.30, 0.34), "Stopped (Esc×2)  ·  Hold ⌃⌥⌘  ·  ⌃⌥⌘ Q = quit"),
     "reconnecting": ((0.98, 0.72, 0.22), "Reconnecting..."),
 }
 
@@ -311,16 +326,38 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
                 ns_lbl.drawAtPoint_(Foundation.NSMakePoint(bx, by))
 
     class OverlayTimerTarget(Foundation.NSObject):
-        def initWithView_controller_(self, view, ctrl):
+        def initWithView_controller_statusMenuItem_(self, view, ctrl, status_item):
             self = objc.super(OverlayTimerTarget, self).init()
             if self is None:
                 return None
             self._view = view
             self._ctrl = ctrl
+            self._status_item = status_item
+            self._last_state = ""
             return self
 
         def tick_(self, timer):
             self._view.applyEvents_(self._ctrl)
+            if self._status_item is not None and self._view._state != self._last_state:
+                self._last_state = self._view._state
+                state_name = self._last_state.replace("_", " ").title()
+                self._status_item.setTitle_(f"Voice Control · {state_name}")
+
+        def togglePersistent_(self, sender):
+            cb = self._ctrl._on_toggle_persistent
+            if cb is not None:
+                cb()
+
+        def stopAction_(self, sender):
+            cb = self._ctrl._on_kill_switch
+            if cb is not None:
+                cb()
+
+        def quitApp_(self, sender):
+            cb = self._ctrl._on_quit
+            if cb is not None:
+                cb()
+            self._ctrl.stop()
 
     app = AppKit.NSApplication.sharedApplication()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
@@ -351,15 +388,63 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
     window.setContentView_(view)
     window.orderFrontRegardless()
 
-    target = OverlayTimerTarget.alloc().initWithView_controller_(view, controller)
+    # Native macOS menu bar icon for clear, one-click control & exit
+    status_bar = AppKit.NSStatusBar.systemStatusBar()
+    menubar_item = status_bar.statusItemWithLength_(AppKit.NSVariableStatusItemLength)
+    btn = menubar_item.button()
+    if btn is not None:
+        btn.setTitle_("🎙️")
+        btn.setToolTip_("Voice Control — Click to stop or quit (⌃⌥⌘ Q)")
+
+    menu = AppKit.NSMenu.alloc().init()
+    status_menu_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        "Voice Control · Idle", None, ""
+    )
+    status_menu_item.setEnabled_(False)
+    menu.addItem_(status_menu_item)
+    menu.addItem_(AppKit.NSMenuItem.separatorItem())
+
+    target = OverlayTimerTarget.alloc().initWithView_controller_statusMenuItem_(
+        view, controller, status_menu_item
+    )
+
+    toggle_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        "Toggle Persistent Listening (⌃⌥⌘ Space)", "togglePersistent:", ""
+    )
+    toggle_item.setTarget_(target)
+    menu.addItem_(toggle_item)
+
+    kill_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        "Stop Current Action (Esc×2)", "stopAction:", ""
+    )
+    kill_item.setTarget_(target)
+    menu.addItem_(kill_item)
+
+    menu.addItem_(AppKit.NSMenuItem.separatorItem())
+
+    quit_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        "Quit Voice Control (⌃⌥⌘ Q)", "quitApp:", "q"
+    )
+    quit_item.setTarget_(target)
+    menu.addItem_(quit_item)
+
+    menubar_item.setMenu_(menu)
+
     timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
         1.0 / 60.0, target, "tick:", None, True
     )
 
-    def _sigint_handler(signum, frame_obj) -> None:
+    def _sig_handler(signum, frame_obj) -> None:
+        cb = controller._on_quit
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
         controller.stop()
 
-    prev_sigint = signal.signal(signal.SIGINT, _sigint_handler)
+    prev_sigint = signal.signal(signal.SIGINT, _sig_handler)
+    prev_sigterm = signal.signal(signal.SIGTERM, _sig_handler)
 
     worker = threading.Thread(target=_worker_wrapper, daemon=True, name="voice-agent")
     worker.start()
@@ -368,8 +453,13 @@ def run_with_overlay(worker_fn: Callable[[OverlayController], None]) -> None:
         app.run()
     finally:
         timer.invalidate()
+        try:
+            status_bar.removeStatusItem_(menubar_item)
+        except Exception:
+            pass
         window.orderOut_(None)
         signal.signal(signal.SIGINT, prev_sigint)
+        signal.signal(signal.SIGTERM, prev_sigterm)
         controller.stop()
         worker.join(timeout=1.5)
 

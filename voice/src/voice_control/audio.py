@@ -24,6 +24,7 @@ class AudioIO:
         chunk_ms: int = 40,
         preroll_ms: int = 320,
         hands_free: bool = False,
+        continuous_mic: bool = False,
         vad_rms_threshold: float = 800.0,
         vad_silence_ms: int = 900,
         vad_min_speech_chunks: int = 2,
@@ -40,7 +41,8 @@ class AudioIO:
         preroll_chunks = max(0, int(preroll_ms / self._chunk_ms))
 
         self.hands_free = hands_free
-        self._vad_enabled = hands_free
+        self._vad_enabled = hands_free and not continuous_mic
+        self._continuous_mic = continuous_mic
         self._vad_rms_threshold = float(vad_rms_threshold)
         self._vad_silence_chunks_limit = max(1, int(vad_silence_ms / self._chunk_ms))
         self._vad_min_speech_chunks = max(1, int(vad_min_speech_chunks))
@@ -65,6 +67,15 @@ class AudioIO:
 
         self._in_stream: sd.RawInputStream | None = None
         self._out_stream: sd.RawOutputStream | None = None
+
+    def set_continuous_mic(self, enabled: bool) -> None:
+        """Enable/disable raw continuous mic streaming (for full-duplex open-mic mode)."""
+        with self._in_lock:
+            self._continuous_mic = enabled
+            if enabled:
+                self._vad_speaking = False
+                self._vad_onset_chunks = 0
+                self._vad_silence_chunks = 0
 
     def set_vad_enabled(self, enabled: bool) -> None:
         """Change runtime VAD independently of the initial hands-free setting."""
@@ -163,9 +174,17 @@ class AudioIO:
         to_send: list[bytes] = []
 
         with self._in_lock:
-            # Manual push-to-talk always takes priority
+            # Manual push-to-talk always takes priority (ungated for instant barge-in).
             if self._recording:
                 to_send.append(chunk)
+            elif self._continuous_mic:
+                # Full-duplex open-mic echo gate: while the assistant is speaking out of the
+                # MacBook speakers (plus echo tail), stream silence keepalive instead of raw
+                # speaker echo so the model never transcribes its own voice as [user].
+                if self._is_speaker_active(include_sfx=False):
+                    to_send.append(bytes(len(chunk)))
+                else:
+                    to_send.append(chunk)
             elif self._vad_enabled:
                 # Echo gate: don't trigger hands-free VAD on assistant's own speaker output
                 if self._is_speaker_active():

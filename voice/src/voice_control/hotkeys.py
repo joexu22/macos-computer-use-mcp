@@ -9,6 +9,7 @@ from typing import Callable
 import Quartz
 
 
+VK_Q = 12
 VK_SPACE = 49
 VK_ESCAPE = 53
 VK_RIGHT_COMMAND = 54
@@ -28,7 +29,7 @@ def _is_key_down(keycode: int) -> bool:
 
 
 class HotkeyManager:
-    """Monitors PTT, Control+Option+Command+Space (persistent), and double-Esc."""
+    """Monitors PTT, Control+Option+Command+Space (persistent), Control+Option+Command+Q (quit), and double-Esc."""
 
     def __init__(
         self,
@@ -37,6 +38,7 @@ class HotkeyManager:
         on_ptt_end: Callable[[], None],
         on_kill_switch: Callable[[], None],
         on_toggle_persistent: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
         double_esc_window_s: float = 0.45,
         poll_interval_s: float = 0.02,
     ) -> None:
@@ -44,6 +46,7 @@ class HotkeyManager:
         self._on_ptt_end = on_ptt_end
         self._on_kill_switch = on_kill_switch
         self._on_toggle_persistent = on_toggle_persistent
+        self._on_quit = on_quit
         self._double_esc_window_s = double_esc_window_s
         self._poll_interval_s = poll_interval_s
 
@@ -70,6 +73,7 @@ class HotkeyManager:
         prev_esc = False
         last_esc_press = 0.0
         prev_persistent = False
+        prev_quit = False
         suppress_ptt = False
 
         while not self._stop_event.is_set():
@@ -78,12 +82,19 @@ class HotkeyManager:
             cmd_down = _is_key_down(VK_LEFT_COMMAND) or _is_key_down(VK_RIGHT_COMMAND)
             esc_down = _is_key_down(VK_ESCAPE)
             space_down = _is_key_down(VK_SPACE)
+            q_down = _is_key_down(VK_Q)
 
             combo_down = ctrl_down and opt_down and cmd_down
+            quit_down = combo_down and q_down and self._on_quit is not None
             persistent_down = combo_down and space_down and self._on_toggle_persistent is not None
             if not combo_down:
                 suppress_ptt = False
-            if persistent_down:
+            if quit_down:
+                self._ptt_active = False
+                suppress_ptt = True
+                if not prev_quit:
+                    self._on_quit()
+            elif persistent_down:
                 # Upgrading PTT to a toggle cancels it without submitting a turn.
                 # The toggle callback also stops the caller's manual recording.
                 self._ptt_active = False
@@ -96,6 +107,7 @@ class HotkeyManager:
             elif not combo_down and self._ptt_active:
                 self._ptt_active = False
                 self._on_ptt_end()
+            prev_quit = quit_down
             prev_persistent = persistent_down
 
             # Detect rising edge of Esc for double-tap kill switch

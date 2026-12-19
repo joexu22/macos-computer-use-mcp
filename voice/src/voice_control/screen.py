@@ -7,11 +7,16 @@ import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+import numpy as np
 from PIL import Image, ImageDraw
 import Quartz
 
 from .a11y import UIElementInfo, capture_som_elements
+
+if TYPE_CHECKING:
+    from .observation import ObservationStore
 
 
 @dataclass(frozen=True)
@@ -21,6 +26,8 @@ class ScreenFrame:
     logical_height: float
     encoded_width: int
     encoded_height: int
+    frame_id: int | None = None
+    raw_rgb: np.ndarray | None = None
 
 
 def get_logical_screen_size() -> tuple[float, float]:
@@ -122,10 +129,12 @@ def capture_screen(
     jpeg_quality: int = 75,
     annotate_grid: bool = True,
     annotate_som: bool = True,
+    observation_store: ObservationStore | None = None,
 ) -> ScreenFrame:
     """Capture the main macOS display (including cursor) and resize to JPEG bytes."""
     logical_w, logical_h = get_logical_screen_size()
     som_elements = capture_som_elements(max_elements=40) if annotate_som else {}
+    raw_rgb: np.ndarray | None = None
     fd, tmp_path = tempfile.mkstemp(prefix="vc_frame_", suffix=".jpg")
     os.close(fd)
     try:
@@ -147,6 +156,7 @@ def capture_screen(
                 scale = max_width / float(img.width)
                 new_size = (max_width, max(1, int(img.height * scale)))
                 img = img.resize(new_size, Image.Resampling.BILINEAR)
+            raw_rgb = np.asarray(img, dtype=np.uint8)
             if annotate_grid:
                 img = _draw_coordinate_grid(img)
             if som_elements:
@@ -161,10 +171,31 @@ def capture_screen(
         except OSError:
             pass
 
+    frame_id: int | None = None
+    if observation_store is not None:
+        from .observation import frontmost_app_info, snapshot_windows
+
+        f_pid, f_app, f_bundle = frontmost_app_info()
+        obs = observation_store.record(
+            logical_width=logical_w,
+            logical_height=logical_h,
+            encoded_width=enc_w,
+            encoded_height=enc_h,
+            raw_rgb=raw_rgb,
+            frontmost_pid=f_pid,
+            frontmost_app=f_app,
+            frontmost_bundle_id=f_bundle,
+            windows=snapshot_windows(),
+            som_elements=som_elements,
+        )
+        frame_id = obs.frame_id
+
     return ScreenFrame(
         jpeg_bytes=jpeg_bytes,
         logical_width=logical_w,
         logical_height=logical_h,
         encoded_width=enc_w,
         encoded_height=enc_h,
+        frame_id=frame_id,
+        raw_rgb=raw_rgb,
     )

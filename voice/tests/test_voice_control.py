@@ -45,6 +45,9 @@ def test_tool_schema_and_live_config() -> None:
         "type_and_submit",
         "run_shell_command",
         "run_in_terminal",
+        "manage_windows",
+        "run_applescript",
+        "mac_exec",
         "press_key",
         "open_app",
         "open_url",
@@ -263,3 +266,129 @@ def test_som_badges_and_browser_tools() -> None:
 
     res_tabs = dispatch_tool_call(ctrl, "browser_list_tabs", {"browser": "Google Chrome"})
     assert "result" in res_tabs and "Google Chrome" in res_tabs["result"]
+
+
+def test_duplex_and_live_interactions_config_and_tools() -> None:
+    from voice_control.config import (
+        DEFAULT_LIVE_MODEL,
+        DUPLEX_MODEL,
+        LIVE_1_MODEL,
+        Settings,
+        is_duplex_model,
+        is_live_interactions_model,
+    )
+    from voice_control.live_agent import VoiceControlAgent
+    from voice_control.tools import build_interactions_tools
+
+    assert DEFAULT_LIVE_MODEL == DUPLEX_MODEL == "gemini-live-duplex-1"
+    assert is_live_interactions_model(DUPLEX_MODEL) is True
+    assert is_live_interactions_model(LIVE_1_MODEL) is True
+    assert is_live_interactions_model("gemini-4-live") is False
+    assert is_duplex_model(DUPLEX_MODEL) is True
+    assert is_duplex_model(LIVE_1_MODEL) is False
+
+    tools = build_interactions_tools(include_planner=False)
+    assert len(tools) == 24
+    for t in tools:
+        assert t["type"] == "function"
+        assert isinstance(t["name"], str) and t["name"]
+        assert t["parameters"]["type"] == "object"
+
+    # Duplex 1 clamps thinking_level='minimal' -> 'low', sets store=False, omits vad_mode
+    agent_duplex = VoiceControlAgent(
+        Settings(api_key="test", model=DUPLEX_MODEL, thinking_level="minimal")
+    )
+    kwargs = agent_duplex._build_interactions_create_kwargs("sys")
+    assert kwargs["store"] is False
+    assert kwargs["model"] == DUPLEX_MODEL
+    assert kwargs["generation_config"]["thinking_level"] == "low"
+    assert "vad_mode" not in kwargs["generation_config"]["audio_config"]
+
+    # Live 1 keeps thinking_level='minimal' and sets vad_mode='auto'
+    agent_live1 = VoiceControlAgent(
+        Settings(api_key="test", model=LIVE_1_MODEL, thinking_level="minimal")
+    )
+    kwargs1 = agent_live1._build_interactions_create_kwargs("sys")
+    assert kwargs1["generation_config"]["thinking_level"] == "minimal"
+    assert kwargs1["generation_config"]["audio_config"]["vad_mode"] == "auto"
+
+    # Duplex 1 rejects --text-only cleanly
+    agent_text = VoiceControlAgent(
+        Settings(api_key="test", model=DUPLEX_MODEL),
+        text_only=True,
+    )
+    try:
+        asyncio.run(agent_text.run())
+        assert False, "Expected RuntimeError for --text-only on Duplex 1"
+    except RuntimeError as exc:
+        assert "--text-only" in str(exc)
+
+
+def test_continuous_mic_and_mocked_duplex_session() -> None:
+    import base64
+    from types import SimpleNamespace
+    from voice_control.config import DUPLEX_MODEL, Settings
+    from voice_control.live_agent import VoiceControlAgent
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        audio = AudioIO(loop, chunk_ms=40, continuous_mic=True)
+        dummy = b"\x05\x00" * 640
+        audio._input_callback(dummy, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert audio.mic_queue.qsize() == 1
+
+        audio.set_continuous_mic(False)
+        audio._input_callback(dummy, 640, None, None)
+        await asyncio.sleep(0.02)
+        assert audio.mic_queue.qsize() == 1
+
+        # Mocked Live Interactions session: audio out + function_call -> function_result + reconnect
+        sent: list[dict] = []
+
+        class FakeSession:
+            async def send(self, payload: dict) -> None:
+                sent.append(payload)
+
+            async def receive(self):
+                yield SimpleNamespace(
+                    event_type="output.audio.append",
+                    data=base64.b64encode(b"\x01\x02" * 160).decode("ascii"),
+                )
+                yield SimpleNamespace(
+                    event_type="function_call",
+                    call_id="call_1",
+                    name="click",
+                    arguments={"x": 500, "y": 500},
+                )
+                await asyncio.sleep(0.05)
+                yield SimpleNamespace(event_type="interaction.requires_reconnection")
+
+        agent = VoiceControlAgent(
+            Settings(api_key="test", model=DUPLEX_MODEL, dry_run=True),
+            overlay=NullOverlay(),
+        )
+        tool_q: asyncio.Queue = asyncio.Queue()
+        reconnect_flag = asyncio.Event()
+        session = FakeSession()
+
+        worker = asyncio.create_task(agent._interactions_tool_worker(session, audio, tool_q))
+        await agent._interactions_receive_loop(session, audio, tool_q, reconnect_flag)
+        # Allow tool worker to process queued call
+        await asyncio.sleep(0.35)
+        agent.request_stop()
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+
+        assert reconnect_flag.is_set() is True
+        assert audio.has_pending_output() is True
+        fn_results = [m for m in sent if m.get("event_type") == "function_result"]
+        assert len(fn_results) == 1
+        assert fn_results[0]["call_id"] == "call_1"
+        assert fn_results[0]["name"] == "click"
+        assert "[DRY RUN]" in fn_results[0]["result"]["result"]
+
+    asyncio.run(_run())
