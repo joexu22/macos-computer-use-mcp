@@ -1,0 +1,80 @@
+# Agentic Desktop Display — Research Notes
+
+- **Date:** December 27, 2026
+- **Status:** Theoretical / parked — saved so a future AI (or contributor) can pick up the project cold.
+- **Related:** [Issue #1](https://github.com/joexu22/macos-computer-use-mcp/issues/1) (`--two-brain` planner latency & UI grounding gaps; Stage 1 Set-of-Mark badges and direct browser control landed in commit `b538186`).
+
+---
+
+## Core Thesis
+
+Treat the desktop display as a **first-class UI/UX interface shared between humans and AI agents** — high-fidelity structured state and parallel human+agent collaboration — rather than brittle screenshot-and-click loops or purely headless APIs.
+
+---
+
+## Prior Art: Open-Source Skydive Ecosystem
+
+How recent open-source implementations tackle latency, visual grounding, and interruptible voice handoff:
+
+- **`Steelman-Labs/open-skydive`** — MLX Parakeet STT, lookahead/concurrent planning, Dexter-1 0.8B VLA.
+- **`nafisfaysal/OpenSkydive`** — ScreenCaptureKit + Apple Vision numbered OCR labels (~88 ms local median), speak-to-interrupt.
+- **`Valen-Team/open-skydive`** — Full-duplex live voice steering (Gemini Live / OpenAI Realtime / Qwen Live).
+- **`UllrAI/OpenSkydive`** — Partial-plan replanning on user interrupt.
+- **`Anil-matcha/open-skydive`** — Element-by-number action DSL.
+- **`aezizhu/skydive-reverse-engineering`** — OpenAI Skydive native pipeline: ScreenCaptureKit + VideoToolbox H.264 + Opus over LiveKit WebRTC + `SkydiveEvents/1`.
+
+---
+
+## Compute vs. Durable Engineering
+
+- **What faster/cheaper compute will likely absorb:** raw pixel grounding accuracy, OCR/VLM latency, and single-frame UI comprehension.
+- **Durable engineering value:**
+  1. Event-driven dirty-region diffing (only re-indexing what changed).
+  2. OS-level multi-agent workspace isolation (no fighting over a single physical cursor/focus stack).
+  3. Fusing compositor geometry + Accessibility/AT-SPI + terminal/editor buffers + browser DOM into one scene graph.
+  4. Deterministic multi-step execution (batching instead of 1-LLM-turn-per-click).
+  5. Clean, non-blocking human-in-the-loop interruption and handoff.
+
+---
+
+## Adapting `ego-browser` Primitives to a Desktop Environment
+
+[`citrolabs/ego-lite`](https://github.com/citrolabs/ego-lite) (`ego-browser`) solves human+agent UI sharing inside a browser. Its four core primitives map cleanly onto a desktop compositor:
+
+### 1. Task Spaces → Virtual Agent Workspaces
+- **Browser (`ego-browser`):** Agents share the user's logged-in session inside parallel isolated Spaces without touching the user's tabs or stealing the mouse, while remaining live-watchable.
+- **Desktop equivalent:** Give each agent its own **virtual workspace or headless virtual output** inside the same authenticated OS session (sharing files, SSH keys, and running apps), with a live preview tile the human can peek at or jump into.
+
+### 2. Structured Snapshots → Compositor-Level Scene Graph
+- **Browser (`ego-browser`):** Converts pages into compact semantic text snapshots instead of spamming PNGs; captures screenshots only when visual layout matters.
+- **Desktop equivalent:** Expose a compact semantic text/JSON snapshot of the display combining compositor window geometry, Accessibility/AT-SPI trees, terminal/editor state, and browser DOM.
+
+### 3. One-Pass Script Execution (`ego-browser nodejs`) → Scriptable Desktop Runtime
+- **Browser (`ego-browser`):** Agents pipe a short multi-step JS snippet (`snapshot`, `fill`, `click`, `wait`, `navigate`) that runs in one pass instead of one LLM round-trip per micro-action.
+- **Desktop equivalent:** Expose a single scriptable desktop runtime (compositor IPC + UI node actions + waits) so multi-step workflows execute in one turn.
+
+### 4. Built-In Self-Describing Contract (`ego-browser skill`) → Native Desktop Agent CLI
+- **Browser (`ego-browser`):** Ships inside the browser with a CLI contract any coding agent (Claude Code, Codex, Cursor) can inspect on the fly.
+- **Desktop equivalent:** Bake a self-describing CLI directly into the desktop shell so any agent can discover and drive workspaces with zero custom setup.
+
+---
+
+## Platform Comparison: macOS vs. Windows vs. Linux / Omarchy
+
+- **macOS & Windows:** Built around one human, one physical cursor, and one global focus stack. Well-suited for a single-cursor voice companion, but hostile to true parallel multi-agent workspaces.
+- **Linux / Omarchy ([`omacom/omarchy`](https://github.com/omacom/omarchy) — DHH's Arch + Hyprland + Quickshell desktop):**
+  - Open all the way down to the Wayland compositor (**Hyprland**).
+  - Keyboard-first and non-overlapping tiled by default (eliminating z-order/occlusion ambiguity).
+  - Lean (`Tiny` mode) with a unified shell (**Quickshell**) and virtual/remote Hyprland screen support (**Gliff**).
+  - Cleanest canvas for prototyping an **"ego-desktop"** layer.
+
+---
+
+## Suggested Prototype Starting Point (If Picked Up Later)
+
+Build a minimal Hyprland IPC + virtual-output workspace manager with a single CLI exposing:
+- `space create` / `space list` — isolated agent workspaces in the shared user session
+- `snapshot` — compact semantic state of windows + accessibility/terminal/DOM nodes
+- `run <script>` — batched multi-step execution in one pass
+- `skill` — self-describing agent contract
+- A live preview pane in Quickshell so the human can watch or take over any agent workspace.
