@@ -12,7 +12,7 @@ Treat the desktop display as a **first-class UI/UX interface shared between huma
 
 ---
 
-## High-Level Mental Model: The Voice Agent System
+## High-Level Mental Model: Brain 1 (Duplex Voice Agent)
 
 Solving Issue #1 isn't just about cutting click latency — it's about making the whole agent system work in concert around a **fluid, full-duplex conversation**:
 
@@ -27,6 +27,24 @@ Solving Issue #1 isn't just about cutting click latency — it's about making th
 3. **Persistent Context & Longitudinal Memory**
    - An underrated part of what makes a Skydive-style companion feel special is **persistent context on the individual**: holding both the long-session working thread (everything the user just did alongside everything the agent did) and durable familiarity with the person over time.
    - Engineering constraint: long-session context grows noisy and slow, so the architecture needs clean memory compaction/retrieval that keeps personal context rich without adding latency to the duplex voice loop.
+
+---
+
+## High-Level Mental Model: Brain 2 (Operational / Machine Brain)
+
+Rather than acting like an outside macro bot guessing pixels on glass, Brain 2 should be modeled along three axes:
+
+1. **Computational Processes, Data, and Programs (SICP Underneath)**
+   - At its core, Brain 2 is doing **data manipulation**. The pixels on screen are just a visual projection of underlying data structures and running processes.
+   - Across the major superset categories of real user work — documents/writing (Word), structured math/modeling/accounting (Excel), and real-time interactive visuals (gaming) — Brain 2 should understand the underlying data and processes, not just surface UI coordinates.
+
+2. **The Display as Physical Actuation (Robotics for Human Vision)**
+   - At the output layer, coordinating light and layout on a computer display through an API is topologically a **robotics control problem** aimed at human eyes and attention (analogous to optics/telescopes in astronomy, with brain-computer interfaces like Neuralink as the far-future limit of HCI).
+   - Because the visual output is the primary channel back to the human, Brain 2 needs a physical/perceptual model of what it is presenting — not just blind UI actuation.
+
+3. **Operating Like the OS / Distribution Owner**
+   - Brain 2 should operate with the depth and coherence of the **product owner / designer of that specific computer distribution** — understanding how the OS schedules processes, stores state, and composites the display.
+   - This ties directly back to OS choice: owning an opinionated Linux distribution/compositor (like Omarchy/Hyprland) gives Brain 2 native structural leverage that macOS and Windows restrict behind thin accessibility APIs.
 
 ---
 
