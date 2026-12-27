@@ -12,6 +12,24 @@ Treat the desktop display as a **first-class UI/UX interface shared between huma
 
 ---
 
+## High-Level Mental Model: The Voice Agent System
+
+Solving Issue #1 isn't just about cutting click latency — it's about making the whole agent system work in concert around a **fluid, full-duplex conversation**:
+
+1. **Duplex Voice as the Conversational Front Door (Charisma = Timing + Shared Grounding)**
+   - The part the user actually enjoys interacting with is the live conversation. "High charisma" isn't just tone of voice; it comes from fluid turn-taking, natural mid-task interruption/course-correction, and shared awareness of what's on screen.
+   - This is why Issue #1's **blocking handoff** is a core UX failure: the moment Brain 1 goes silent while Brain 2 clicks through a task, the conversational rhythm breaks.
+
+2. **Shared Understanding, Asymmetric Machine Mastery**
+   - Human and agent share the same language, intent, and visual workspace so the user doesn't have to over-explain.
+   - Beneath that shared surface, the agent knows how to operate the machine far more deeply than the user needs to — translating casual intent into the right commands, APIs, shortcuts, or UI actions.
+
+3. **Persistent Context & Longitudinal Memory**
+   - An underrated part of what makes a Skydive-style companion feel special is **persistent context on the individual**: holding both the long-session working thread (everything the user just did alongside everything the agent did) and durable familiarity with the person over time.
+   - Engineering constraint: long-session context grows noisy and slow, so the architecture needs clean memory compaction/retrieval that keeps personal context rich without adding latency to the duplex voice loop.
+
+---
+
 ## Prior Art: Open-Source Skydive Ecosystem
 
 How recent open-source implementations tackle latency, visual grounding, and interruptible voice handoff:
@@ -34,6 +52,7 @@ How recent open-source implementations tackle latency, visual grounding, and int
   3. Fusing compositor geometry + Accessibility/AT-SPI + terminal/editor buffers + browser DOM into one scene graph.
   4. Deterministic multi-step execution (batching instead of 1-LLM-turn-per-click).
   5. Clean, non-blocking human-in-the-loop interruption and handoff.
+  6. Fast, low-latency persistent session + personal memory feeding the duplex voice layer.
 
 ---
 
